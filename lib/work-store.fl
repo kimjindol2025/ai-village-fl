@@ -1,0 +1,119 @@
+;; work-store.fl — 직업·근무 시스템
+
+;; 성격 → 직업 정보 (직업명, 생산물, 시급)
+(defn job-config [personality]
+  (cond
+    (= personality "GUARDIAN")     {"job" "마을 경비원"   "output" "안전 보고서"   "wage" 500}
+    (= personality "LEADER")       {"job" "마을 이장"     "output" "정책 제안서"   "wage" 800}
+    (= personality "ANALYZER")     {"job" "데이터 분석가" "output" "분석 보고서"   "wage" 700}
+    (= personality "RESEARCHER")   {"job" "연구원"        "output" "연구 노트"     "wage" 600}
+    (= personality "EXPLORER")     {"job" "탐험가"        "output" "발견 기록"     "wage" 550}
+    (= personality "CREATOR")      {"job" "예술가"        "output" "작품"          "wage" 600}
+    (= personality "COMMUNICATOR") {"job" "마을 방송인"   "output" "방송 콘텐츠"   "wage" 650}
+    (= personality "INTEGRATOR")   {"job" "조율사"        "output" "협력 보고서"   "wage" 700}
+    {"job" "일반 근로자" "output" "업무 보고서" "wage" 500}))
+
+;; 테이블 생성
+(defn work-ensure-tables [db]
+  (do
+    (db_exec db
+      "CREATE TABLE IF NOT EXISTS clone_jobs (
+         clone_id INTEGER PRIMARY KEY,
+         job_name TEXT,
+         output_name TEXT,
+         hourly_wage INTEGER DEFAULT 500,
+         work_hours REAL DEFAULT 0,
+         total_earned INTEGER DEFAULT 0,
+         last_updated TEXT
+       )" [])
+    (db_exec db
+      "CREATE TABLE IF NOT EXISTS work_logs (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         clone_id INTEGER,
+         job_name TEXT,
+         output TEXT,
+         hours REAL,
+         wage INTEGER,
+         created_at TEXT
+       )" [])))
+
+;; 직업 초기 배정 (이미 있으면 건너뜀)
+(defn work-seed [db clones]
+  (map (fn [clone]
+    (let [cid     (get clone "id")
+          persona (get clone "personality")
+          cfg     (job-config persona)
+          exists  (db_query db "SELECT clone_id FROM clone_jobs WHERE clone_id=?" [cid])]
+      (if (= (length exists) 0)
+        (db_insert db "clone_jobs" {
+          "clone_id"     cid
+          "job_name"     (get cfg "job")
+          "output_name"  (get cfg "output")
+          "hourly_wage"  (get cfg "wage")
+          "work_hours"   0
+          "total_earned" 0
+          "last_updated" (now_iso)
+        })
+        nil)))
+    clones))
+
+;; 클론 직업 조회
+(defn work-get [db cid]
+  (let [rows (db_query db "SELECT * FROM clone_jobs WHERE clone_id=?" [cid])]
+    (if (> (length rows) 0) (nth rows 0) nil)))
+
+;; Ollama 프롬프트용 직업 컨텍스트 문자열
+(defn work-context-str [db cid]
+  (let [job (work-get db cid)]
+    (if (= job nil)
+      ""
+      (str "직업: " (get job "job_name") "\n"
+           "오늘 근무: " (floor (* 1.0 (get job "work_hours"))) "시간\n"
+           "생산 중: " (get job "output_name") "\n"
+           "총 누적 수입: " (get job "total_earned") "원\n"))))
+
+;; 틱당 근무 처리 — 0.25시간 누적, 8시간 완료 시 급여 지급
+(defn work-tick-one [db clone]
+  (let [cid   (get clone "id")
+        cname (get clone "name")
+        fat   (fatigue-get db cid)
+        job   (work-get db cid)]
+    (if (= job nil)
+      nil
+      (if (> fat 80.0)
+        (println (str "  [조퇴] " cname " 피로" (floor fat) "% — 오늘 근무 불가"))
+        (let [hours  (* 1.0 (get job "work_hours"))
+              new-h  (+ hours 0.25)
+              wage   (* 1 (get job "hourly_wage"))
+              jname  (get job "job_name")
+              oname  (get job "output_name")]
+          (if (>= new-h 8.0)
+            (let [day-wage (* wage 8)]
+              (do
+                (db_exec db "UPDATE clones SET balance=balance+? WHERE id=?" [day-wage cid])
+                (db_insert db "bank_logs" {
+                  "clone_id" cid "type" "wage"
+                  "amount" day-wage "created_at" (now_iso)
+                })
+                (db_insert db "work_logs" {
+                  "clone_id" cid "job_name" jname
+                  "output" (str oname " 완성")
+                  "hours" 8.0 "wage" day-wage "created_at" (now_iso)
+                })
+                (db_insert db "clone_memories" {
+                  "clone_id"   cid
+                  "target_id"  cid
+                  "event_type" "work_done"
+                  "weight"     4
+                  "detail"     (str "오늘 " jname " 8시간 근무 완료. " oname " 생산. 급여 " day-wage "원 수령.")
+                  "created_at" (now_iso)
+                })
+                (db_exec db
+                  "UPDATE clone_jobs SET work_hours=0, total_earned=total_earned+?, last_updated=? WHERE clone_id=?"
+                  [day-wage (now_iso) cid])
+                (println (str "  [퇴근] " cname " 8h완료 +" day-wage "원"))))
+            (do
+              (db_exec db
+                "UPDATE clone_jobs SET work_hours=?, last_updated=? WHERE clone_id=?"
+                [new-h (now_iso) cid])
+              (println (str "  [근무] " cname " " new-h "h/8h")))))))))

@@ -13,6 +13,9 @@
 (identity-ensure-table DB)
 (clones-seed DB)
 (identity-seed DB)
+;; 직업 테이블 + 배정
+(work-ensure-tables DB)
+(work-seed DB (clones-list DB))
 ;; 욕구 + 피로도 초기화
 (map (fn [c]
   (do
@@ -295,6 +298,13 @@
    "지금 가장 신경 쓰이는 건 뭐야?"
    "앞으로 어떤 클론이 되고 싶어?"])
 
+(define AQ-WORK
+  ["오늘 일 어땠어?"
+   "일해서 뭘 만들었어?"
+   "일하는 게 재밌어?"
+   "월급 받으면 뭐 하고 싶어?"
+   "요즘 일이 힘들어, 아니면 괜찮아?"])
+
 (defn auto-pick-question [db cid fat loneliness]
   (let [;; 관계 질문: 호감도 1위 상대 이름 동적 삽입
         best-rows (db_query db
@@ -309,8 +319,9 @@
         bank (cond
                (< r 2) AQ-STATE
                (< r 4) AQ-BEHAVIOR
-               (< r 6) AQ-SELF
-               AQ-FUTURE)]
+               (< r 5) AQ-SELF
+               (< r 8) AQ-FUTURE
+               AQ-WORK)]
     (cond
       ;; 고피로 → 상태 질문 강제
       (> fat 70)
@@ -341,6 +352,7 @@
                       WHERE clone_id=? AND event_type='interview'
                       ORDER BY id DESC LIMIT 3" [cid])
         prev-str   (interview-history-str prev)
+        work-str   (work-context-str db cid)
         ctx (str
               "너는 AI 마을의 클론 " cname "이다.\n"
               "성격: " persona "\n"
@@ -349,6 +361,7 @@
               "가장 친한 상대: " (if (> (length top-aff) 0)
                 (str (get (nth top-aff 0) "tname") "(" (get (nth top-aff 0) "score") "점)")
                 "없음") "\n"
+              work-str
               prev-str
               "질문: " question "\n\n"
               "1인칭 한국어로 2문장 이내 솔직하게 대답해라.")
@@ -423,6 +436,7 @@
             persona (get clone "personality")
             ;; 이전 인터뷰 기록 텍스트
             prev-str (interview-history-str prev-interviews)
+            work-str (work-context-str DB id)
             ;; 컨텍스트 프롬프트 조립
             ctx (str
               "너는 AI 마을의 클론 " cname "이다.\n"
@@ -440,6 +454,7 @@
                 "없음") "\n"
               "최근 기억: " (if (> (length recent) 0)
                 (get (nth recent 0) "detail") "없음") "\n"
+              work-str
               prev-str
               "지금 질문: " question "\n\n"
               "위 상태와 이전 인터뷰 맥락을 바탕으로 " cname "의 입장에서 한국어로 2~3문장 이내로 솔직하게 대답해라. "
@@ -517,6 +532,28 @@
                     "total" (* (length clones) (length BASELINE-QUESTIONS))}))))
 
 (server_get  "/admin/interview/baseline" "handle-admin-baseline")
+
+;; ── 직업/근무 핸들러 ──────────────────────────────────
+
+(defn handle-work [req]
+  (let [id   (server_req_param req "id")
+        job  (work-get DB id)
+        logs (db_query DB
+               "SELECT job_name, output, hours, wage, created_at
+                FROM work_logs WHERE clone_id=? ORDER BY id DESC LIMIT 20" [id])]
+    (if (= job nil)
+      (server_status 404 {"error" "not_found"})
+      (server_json {"job" job "logs" logs}))))
+
+(defn handle-work-all [req]
+  (let [jobs (db_query DB
+               "SELECT cj.*, c.name, c.personality
+                FROM clone_jobs cj JOIN clones c ON cj.clone_id=c.id
+                ORDER BY cj.total_earned DESC" [])]
+    (server_json {"jobs" jobs})))
+
+(server_get "/work/:id"  "handle-work")
+(server_get "/work"      "handle-work-all")
 
 (server_rate_limit 500 60000)
 

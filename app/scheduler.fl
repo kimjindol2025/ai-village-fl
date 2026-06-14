@@ -7,6 +7,7 @@
 (load "../lib/memory-store.fl")
 (load "../lib/needs-store.fl")
 (load "../lib/identity-store.fl")
+(load "../lib/work-store.fl")
 
 ;; ── 욕구 기반 행동 ──────────────────────────────────
 
@@ -252,6 +253,7 @@
             (process-inbox db clone)
             (needs-tick db cid persona balance rank total)
             (clone-act db clone clones)
+            (work-tick-one db clone)
             nil)))
         clones)
       (println "[tick] 완료"))))

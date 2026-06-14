@@ -373,6 +373,37 @@
   .c-blue     { color:#7dd3fc }
   .fw-600     { font-weight:600 }
   .ml-5       { margin-left:5px }
+
+  /* 직업/근무 */
+  .job-badge { font-size:10px; color:#fbbf24; background:#451a03; padding:1px 6px; border-radius:4px; white-space:nowrap; }
+  .work-bar-wrap { height:3px; background:var(--border); border-radius:2px; margin-top:6px; }
+  .work-bar-fill { height:100%; border-radius:2px; background:linear-gradient(90deg,#3b82f6,#06b6d4); transition:width 0.5s; }
+  .work-h { font-size:11px; color:var(--muted); margin-top:3px; }
+
+  /* 직업 패널 */
+  .work-row { display:flex; align-items:center; gap:10px; padding:7px 0; border-bottom:1px solid var(--border); font-size:12px; }
+  .work-row:last-child { border-bottom:none; }
+  .work-name { width:80px; font-weight:600; }
+  .work-job  { flex:1; color:#fbbf24; }
+  .work-prog-wrap { width:70px; height:6px; background:var(--border); border-radius:3px; overflow:hidden; }
+  .work-prog-fill { height:100%; background:linear-gradient(90deg,#3b82f6,#06b6d4); border-radius:3px; }
+  .work-h-label { width:38px; text-align:right; color:var(--muted); }
+  .work-wage { width:60px; text-align:right; color:#22c55e; font-weight:600; }
+
+  /* 인터뷰 피드 */
+  .iv-item { background:var(--bg); border-radius:8px; padding:10px 12px; margin-bottom:8px;
+             border-left:3px solid #6366f1; }
+  .iv-head { display:flex; align-items:center; gap:6px; margin-bottom:5px; }
+  .iv-q { font-size:11px; color:var(--muted); line-height:1.4; margin-bottom:3px; }
+  .iv-a { font-size:13px; color:#e2e8f0; line-height:1.55; }
+  .iv-time { font-size:10px; color:var(--muted); margin-left:auto; }
+
+  /* 드로어 탭 */
+  .d-tabs { display:flex; gap:4px; padding:12px 20px; border-bottom:1px solid var(--border); background:#0f1117; position:sticky; top:0; z-index:10; }
+  .d-tab { background:none; border:1px solid var(--border); color:var(--muted); padding:4px 10px; border-radius:5px; cursor:pointer; font-size:11px; font-weight:600; }
+  .d-tab.active { background:#6366f1; color:#fff; border-color:#6366f1; }
+  .d-tab-panel { display:none; }
+  .d-tab-panel.active { display:block; }
 </style>
 </head>
 <body>
@@ -384,6 +415,12 @@
       <span id="drawer-persona"></span>
       <span id="drawer-name" class="dname"></span>
       <button class="close-btn" id="drawer-close-btn">✕</button>
+    </div>
+    <div class="d-tabs" id="drawer-tabs" style="display:none">
+      <button class="d-tab active" data-dtab="overview">📊 현황</button>
+      <button class="d-tab" data-dtab="work">💼 직업</button>
+      <button class="d-tab" data-dtab="messages">💬 메시지</button>
+      <button class="d-tab" data-dtab="interview">🎙 인터뷰</button>
     </div>
     <div class="drawer-body" id="drawer-body">
       <div class="loading-center">불러오는 중...</div>
@@ -426,6 +463,14 @@
     </div>
   </div>
 
+  <!-- 직업 현황 -->
+  <div class="section">
+    <div class="section-title">💼 직업 현황 — 오늘 근무</div>
+    <div class="section-body">
+      <div id="work-panel"></div>
+    </div>
+  </div>
+
   <!-- 통신 요약 -->
   <div class="section">
     <div class="section-title">📡 채널 통계</div>
@@ -456,6 +501,14 @@
     <div class="section-body sb-420">
       <div class="inbox-summary-wrap" id="inbox-summary"></div>
       <div id="inbox-activity"></div>
+    </div>
+  </div>
+
+  <!-- 인터뷰 피드 -->
+  <div class="section full-feed">
+    <div class="section-title">🎙 인터뷰 피드 — 클론 발언 기록</div>
+    <div class="section-body sb-420">
+      <div id="interview-feed"></div>
     </div>
   </div>
 
@@ -600,25 +653,56 @@ const PERSONA_SHORT = {
 
 // ── 클론 카드 ─────────────────────────────────────────
 async function loadClones() {
-  const r = await fetch(API + '/status').then(r=>r.json());
-  const clones = r.clones || [];
+  const [sr, wr] = await Promise.all([
+    fetch(API + '/status').then(r=>r.json()),
+    fetch(API + '/work').then(r=>r.json()).catch(()=>({jobs:[]})),
+  ]);
+  const clones = sr.clones || [];
+  const jobMap = {};
+  (wr.jobs||[]).forEach(j => { jobMap[j.clone_id] = j; });
+
   document.getElementById('clone-cnt').textContent = clones.length;
   const maxPts = Math.max(...clones.map(c=>c.points||0), 1);
   document.getElementById('clone-grid').innerHTML = clones.map(c => {
     const pct = Math.round((c.points / maxPts) * 100);
+    const job = jobMap[c.id];
+    const wh  = job ? Math.round((job.work_hours||0) * 10) / 10 : 0;
+    const wpct= job ? Math.min(100, Math.round((wh/8)*100)) : 0;
     return `<div class="clone-card" data-clone-id="${c.id}">
       <div class="clone-top">
         <span class="persona-badge p-${c.personality}">${PERSONA_SHORT[c.personality]||c.personality}</span>
         <span class="clone-name">${c.name}</span>
+        ${job ? `<span class="job-badge">${job.job_name}</span>` : ''}
       </div>
       <div class="clone-stats">
         <span class="stat-label">포인트</span><span class="stat-val">${fmtNum(c.points)}</span>
         <span class="stat-label">잔고</span><span class="stat-val">${fmtNum(Math.floor(c.balance))}원</span>
       </div>
       <div class="points-bar"><div class="points-fill" data-w="${pct}"></div></div>
+      ${job ? `<div class="work-bar-wrap"><div class="work-bar-fill" data-w="${wpct}"></div></div>
+      <div class="work-h">${wh}h / 8h ${job.total_earned>0?'· 총 '+fmtNum(job.total_earned)+'원':''}</div>` : ''}
     </div>`;
   }).join('');
   applyDynStyles(document.getElementById('clone-grid'));
+}
+
+// ── 직업 현황 ─────────────────────────────────────────
+async function loadWork() {
+  const r = await fetch(API + '/work').then(r=>r.json()).catch(()=>({jobs:[]}));
+  const jobs = r.jobs || [];
+  document.getElementById('work-panel').innerHTML = jobs.map(j => {
+    const wh   = Math.round((j.work_hours||0)*10)/10;
+    const wpct = Math.min(100, Math.round((wh/8)*100));
+    const done = j.total_earned > 0;
+    return `<div class="work-row">
+      <span class="work-name">${j.name||'?'}</span>
+      <span class="work-job">${j.job_name}</span>
+      <div class="work-prog-wrap"><div class="work-prog-fill" data-w="${wpct}"></div></div>
+      <span class="work-h-label">${wh}h</span>
+      <span class="work-wage">${done ? fmtNum(j.total_earned)+'원' : '—'}</span>
+    </div>`;
+  }).join('');
+  applyDynStyles(document.getElementById('work-panel'));
 }
 
 // ── 리더보드 ──────────────────────────────────────────
@@ -697,6 +781,47 @@ async function loadSnsLog() {
   }).join('');
 }
 
+// ── 인터뷰 피드 ──────────────────────────────────────
+async function loadInterviewFeed() {
+  // 모든 클론의 최근 인터뷰를 모아 시간순 정렬
+  const sr = await fetch(API + '/status').then(r=>r.json()).catch(()=>({clones:[]}));
+  const clones = sr.clones || [];
+  const results = await Promise.allSettled(
+    clones.map(c => fetch(API + '/memories/' + c.id).then(r=>r.json()).then(d=>({clone:c, mems:d.memories||[]})))
+  );
+  const all = [];
+  results.forEach(res => {
+    if (res.status !== 'fulfilled') return;
+    const {clone, mems} = res.value;
+    mems.filter(m => m.event_type === 'interview' || m.event_type === 'work_done')
+      .forEach(m => all.push({...m, clone}));
+  });
+  all.sort((a,b) => new Date(b.created_at) - new Date(a.created_at));
+  const top = all.slice(0, 30);
+
+  document.getElementById('interview-feed').innerHTML = top.length === 0
+    ? '<span class="c-muted-xs">인터뷰 기록 없음</span>'
+    : top.map(m => {
+      const isWork = m.event_type === 'work_done';
+      const detail = m.detail || '';
+      let q = '', a = detail;
+      if (detail.startsWith('Q:')) {
+        const sep = detail.indexOf(' / A:');
+        if (sep > -1) { q = detail.slice(2, sep).trim(); a = detail.slice(sep+5).trim(); }
+      }
+      return `<div class="iv-item" style="border-left-color:${isWork?'#22c55e':'#6366f1'}">
+        <div class="iv-head">
+          <span class="persona-badge p-${m.clone.personality} badge-xs">${PERSONA_SHORT[m.clone.personality]||''}</span>
+          <span class="fw-600" style="font-size:12px">${m.clone.name}</span>
+          ${isWork ? '<span class="job-badge">퇴근</span>' : ''}
+          <span class="iv-time">${timeAgo(m.created_at)}</span>
+        </div>
+        ${q ? `<div class="iv-q">Q. ${q}</div>` : ''}
+        <div class="iv-a">${a}</div>
+      </div>`;
+    }).join('');
+}
+
 // ── 메시지 피드 ──────────────────────────────────────
 async function loadMsgFeed() {
   const [phone, sns, email] = await Promise.all([
@@ -746,10 +871,15 @@ document.getElementById('clone-grid').addEventListener('click', e => {
 async function openDrawer(id) {
   const overlay = document.getElementById('drawer-overlay');
   overlay.classList.add('open');
+  document.getElementById('drawer-tabs').style.display = 'none';
   document.getElementById('drawer-body').innerHTML =
     '<div class="loading-center">불러오는 중...</div>';
 
-  const d = await fetch(API + '/clone-detail/' + id).then(r=>r.json());
+  const [d, wr, mr] = await Promise.all([
+    fetch(API + '/clone-detail/' + id).then(r=>r.json()),
+    fetch(API + '/work/' + id).then(r=>r.json()).catch(()=>({job:null,logs:[]})),
+    fetch(API + '/memories/' + id).then(r=>r.json()).catch(()=>({memories:[]})),
+  ]);
   const c    = d.clone      || {};
   const nd   = d.needs      || {};
   const fat  = d.fatigue    || 0;
@@ -759,6 +889,11 @@ async function openDrawer(id) {
   const sent  = d.sent      || [];
   const sns   = d.sns       || [];
   const bank  = d.bank      || [];
+  const wjob  = wr.job      || null;
+  const wlogs = wr.logs     || [];
+  const mems  = mr.memories || [];
+  const interviews = mems.filter(m => m.event_type === 'interview' || m.event_type === 'work_done')
+                         .slice(0, 20);
 
   document.getElementById('drawer-persona').innerHTML =
     `<span class="persona-badge p-${c.personality}">${PERSONA_SHORT[c.personality]||c.personality}</span>`;
@@ -821,61 +956,120 @@ async function openDrawer(id) {
       <span class="d-sns-pts" data-color="${b.amount>=0?'#22c55e':'#ef4444'}">${b.amount>=0?'+':''}${fmtNum(b.amount)}원</span>
     </div>`).join('');
 
+  // 직업 탭 콘텐츠
+  const wh = wjob ? Math.round((wjob.work_hours||0)*10)/10 : 0;
+  const wpct = wjob ? Math.min(100, Math.round((wh/8)*100)) : 0;
+  const workContent = wjob ? `
+    <div class="d-section">
+      <div class="d-section-title">💼 현재 직업</div>
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px">
+        <span class="job-badge" style="font-size:13px;padding:4px 10px">${wjob.job_name}</span>
+        <span style="color:#fbbf24;font-size:12px">→ ${wjob.output_name}</span>
+        <span style="color:var(--muted);font-size:12px;margin-left:auto">시급 ${fmtNum(wjob.hourly_wage)}원</span>
+      </div>
+      <div class="work-bar-wrap" style="height:8px;margin-bottom:6px"><div class="work-bar-fill" data-w="${wpct}"></div></div>
+      <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--muted)">
+        <span>오늘 ${wh}h / 8h</span>
+        <span>총 수입 <strong style="color:#22c55e">${fmtNum(wjob.total_earned)}원</strong></span>
+      </div>
+    </div>
+    <div class="d-section">
+      <div class="d-section-title">📋 근무 기록</div>
+      ${wlogs.length ? wlogs.map(l=>`
+        <div class="d-sns-row">
+          <span style="color:#fbbf24">${l.output}</span>
+          <span class="c-muted-sm">${l.hours}h · ${timeAgo(l.created_at)}</span>
+          <span class="d-sns-pts">+${fmtNum(l.wage)}원</span>
+        </div>`).join('') : '<span class="c-muted-xs">아직 퇴근 기록 없음</span>'}
+    </div>` : '<div class="loading-center">직업 정보 없음</div>';
+
+  // 인터뷰 탭 콘텐츠
+  const interviewContent = interviews.length === 0
+    ? '<div class="loading-center">인터뷰 기록 없음</div>'
+    : interviews.map(m => {
+      const isWork = m.event_type === 'work_done';
+      const detail = m.detail || '';
+      let q = '', a = detail;
+      if (detail.startsWith('Q:')) {
+        const sep = detail.indexOf(' / A:');
+        if (sep > -1) { q = detail.slice(2, sep).trim(); a = detail.slice(sep+5).trim(); }
+      }
+      return `<div style="padding:12px 20px;border-bottom:1px solid var(--border)">
+        ${isWork ? '<div class="iv-q">📋 근무 기록</div>' : (q ? `<div class="iv-q">Q. ${q}</div>` : '')}
+        <div class="iv-a">${a}</div>
+        <div class="iv-time" style="margin-top:4px">${timeAgo(m.created_at)}</div>
+      </div>`;
+    }).join('');
+
   const drawerBody = document.getElementById('drawer-body');
   drawerBody.innerHTML = `
-    <!-- 존재성 -->
-    <div class="d-section">
-      <div class="d-section-title">🧬 존재성</div>
-      <div class="d-intro">"${idn.self_intro||'—'}"</div>
-      <div class="d-bio">${idn.bio||''}</div>
-      <div class="d-tags">
-        <span class="d-tag values">💚 ${idn.clone_values||''}</span>
-        <span class="d-tag fear">🔴 ${idn.fear||''}</span>
-        <span class="d-tag purpose">🔵 ${idn.purpose||''}</span>
+    <!-- 현황 탭 -->
+    <div class="d-tab-panel active" id="dtab-overview">
+      <div class="d-section">
+        <div class="d-section-title">🧬 존재성</div>
+        <div class="d-intro">"${idn.self_intro||'—'}"</div>
+        <div class="d-bio">${idn.bio||''}</div>
+        <div class="d-tags">
+          <span class="d-tag values">💚 ${idn.clone_values||''}</span>
+          <span class="d-tag fear">🔴 ${idn.fear||''}</span>
+          <span class="d-tag purpose">🔵 ${idn.purpose||''}</span>
+        </div>
+      </div>
+      <div class="d-section">
+        <div class="d-section-title">📊 현재 상태 — ${fmtNum(c.points)}pt · ${fmtNum(Math.floor(c.balance||0))}원</div>
+        ${needBar('외로움', nd.loneliness, 'need-lon')}
+        ${needBar('불안',   nd.anxiety,    'need-anx')}
+        ${needBar('야망',   nd.ambition,   'need-amb')}
+        ${needBar('호기심', nd.curiosity,  'need-cur')}
+        ${needBar('휴식',   nd.rest,       'need-rst')}
+        ${needBar('피로',   fat,           'need-fat')}
+      </div>
+      <div class="d-section">
+        <div class="d-section-title">🤝 관계 (호감도)</div>
+        ${affs.length ? affRows : '<span class="c-muted-xs">기억 없음</span>'}
+      </div>
+      <div class="d-section">
+        <div class="d-section-title">🏦 은행 내역 (최근 15건)</div>
+        ${bank.length ? bankRows : '<span class="c-muted-xs">없음</span>'}
       </div>
     </div>
 
-    <!-- 현재 상태 -->
-    <div class="d-section">
-      <div class="d-section-title">📊 현재 상태 — ${fmtNum(c.points)}pt · ${fmtNum(Math.floor(c.balance||0))}원</div>
-      ${needBar('외로움', nd.loneliness, 'need-lon')}
-      ${needBar('불안',   nd.anxiety,    'need-anx')}
-      ${needBar('야망',   nd.ambition,   'need-amb')}
-      ${needBar('호기심', nd.curiosity,  'need-cur')}
-      ${needBar('휴식',   nd.rest,       'need-rst')}
-      ${needBar('피로',   fat,           'need-fat')}
+    <!-- 직업 탭 -->
+    <div class="d-tab-panel" id="dtab-work">${workContent}</div>
+
+    <!-- 메시지 탭 -->
+    <div class="d-tab-panel" id="dtab-messages">
+      <div class="d-section">
+        <div class="d-section-title">📬 받은 메시지 (최근 12건)</div>
+        ${inbox.length ? inbox.map(m=>msgRow(m,'in')).join('') : '<span class="c-muted-xs">없음</span>'}
+      </div>
+      <div class="d-section">
+        <div class="d-section-title">📤 보낸 메시지 (최근 12건)</div>
+        ${sent.length ? sent.map(m=>msgRow(m,'out')).join('') : '<span class="c-muted-xs">없음</span>'}
+      </div>
+      <div class="d-section">
+        <div class="d-section-title">📢 SNS 활동 (최근 20건)</div>
+        ${sns.length ? snsRows : '<span class="c-muted-xs">없음</span>'}
+      </div>
     </div>
 
-    <!-- 관계 -->
-    <div class="d-section">
-      <div class="d-section-title">🤝 관계 (호감도)</div>
-      ${affs.length ? affRows : '<span class="c-muted-xs">기억 없음</span>'}
-    </div>
-
-    <!-- 받은 메시지 -->
-    <div class="d-section">
-      <div class="d-section-title">📬 받은 메시지 (최근 12건)</div>
-      ${inbox.length ? inbox.map(m=>msgRow(m,'in')).join('') : '<span class="c-muted-xs">없음</span>'}
-    </div>
-
-    <!-- 보낸 메시지 -->
-    <div class="d-section">
-      <div class="d-section-title">📤 보낸 메시지 (최근 12건)</div>
-      ${sent.length ? sent.map(m=>msgRow(m,'out')).join('') : '<span class="c-muted-xs">없음</span>'}
-    </div>
-
-    <!-- SNS 활동 -->
-    <div class="d-section">
-      <div class="d-section-title">📢 SNS 활동 (최근 20건)</div>
-      ${sns.length ? snsRows : '<span class="c-muted-xs">없음</span>'}
-    </div>
-
-    <!-- 은행 -->
-    <div class="d-section">
-      <div class="d-section-title">🏦 은행 내역 (최근 15건)</div>
-      ${bank.length ? bankRows : '<span class="c-muted-xs">없음</span>'}
-    </div>
+    <!-- 인터뷰 탭 -->
+    <div class="d-tab-panel" id="dtab-interview">${interviewContent}</div>
   `;
+
+  // 드로어 탭 이벤트
+  const tabs = document.getElementById('drawer-tabs');
+  tabs.style.display = 'flex';
+  tabs.querySelectorAll('.d-tab').forEach(btn => {
+    btn.addEventListener('click', () => {
+      tabs.querySelectorAll('.d-tab').forEach(b=>b.classList.remove('active'));
+      drawerBody.querySelectorAll('.d-tab-panel').forEach(p=>p.classList.remove('active'));
+      btn.classList.add('active');
+      const panel = drawerBody.querySelector('#dtab-' + btn.dataset.dtab);
+      if (panel) panel.classList.add('active');
+    });
+  });
+
   applyDynStyles(drawerBody);
 }
 
@@ -968,6 +1162,7 @@ async function refreshAll() {
   await Promise.allSettled([
     checkHealth(),
     loadClones(),
+    loadWork(),
     loadLeaderboard(),
     loadComms(),
     loadFatigue(),
@@ -975,6 +1170,7 @@ async function refreshAll() {
     loadInboxActivity(),
     loadSnsLog(),
     loadMsgFeed(),
+    loadInterviewFeed(),
   ]);
   dot.classList.remove('spin');
 }
