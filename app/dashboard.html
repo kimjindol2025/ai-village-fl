@@ -281,6 +281,23 @@
   #refresh-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); display: inline-block; margin-left: 6px; }
   #refresh-dot.spin { animation: blink 0.5s; }
   @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0.2} }
+
+  /* CSP-safe utility classes (inline style 대체) */
+  .dname { font-weight:700; font-size:16px }
+  .loading-center { padding:40px; text-align:center; color:var(--muted) }
+  .sb-420 { max-height:420px !important }
+  .sb-460 { max-height:460px !important }
+  .badge-xs  { font-size:9px !important; padding:1px 4px !important }
+  .badge-xs2 { font-size:9px !important; padding:1px 5px !important }
+  .badge-sm3 { font-size:10px !important; padding:1px 5px !important; border-radius:3px !important; font-weight:700 !important }
+  .rest-chip { font-size:10px; color:#8b5cf6; width:52px }
+  .c-muted-sm { color:var(--muted); font-size:11px }
+  .c-muted-xs { color:var(--muted); font-size:12px }
+  .c-reply-ok { color:#22c55e; font-size:10px }
+  .c-unread   { color:#ef4444; font-size:10px }
+  .c-blue     { color:#7dd3fc }
+  .fw-600     { font-weight:600 }
+  .ml-5       { margin-left:5px }
 </style>
 </head>
 <body>
@@ -290,11 +307,11 @@
   <div class="drawer" id="drawer">
     <div class="drawer-head" id="drawer-head">
       <span id="drawer-persona"></span>
-      <span id="drawer-name" style="font-weight:700;font-size:16px"></span>
+      <span id="drawer-name" class="dname"></span>
       <button class="close-btn" onclick="closeDrawerBtn()">✕</button>
     </div>
     <div class="drawer-body" id="drawer-body">
-      <div style="padding:40px;text-align:center;color:var(--muted)">불러오는 중...</div>
+      <div class="loading-center">불러오는 중...</div>
     </div>
   </div>
 </div>
@@ -352,7 +369,7 @@
   <!-- 수신함 확인 -->
   <div class="section full-feed">
     <div class="section-title">📬 수신함 확인 — 클론이 읽은 메시지</div>
-    <div class="section-body" style="max-height: 420px;">
+    <div class="section-body sb-420">
       <div class="inbox-summary-wrap" id="inbox-summary"></div>
       <div id="inbox-activity"></div>
     </div>
@@ -361,7 +378,7 @@
   <!-- 존재성 -->
   <div class="section full-feed">
     <div class="section-title">🧬 클론 존재성 — 너는 누구다</div>
-    <div class="section-body" style="max-height: 460px;">
+    <div class="section-body sb-460">
       <div class="identity-grid" id="identity-grid"></div>
     </div>
   </div>
@@ -369,7 +386,7 @@
   <!-- 메시지 피드 전체 -->
   <div class="section full-feed">
     <div class="section-title">💬 메시지 피드 (전화 · SNS · 이메일) <span class="cnt" id="feed-cnt">0</span></div>
-    <div class="section-body" style="max-height: 420px;">
+    <div class="section-body sb-420">
       <div class="msg-list" id="msg-feed"></div>
     </div>
   </div>
@@ -378,6 +395,12 @@
 
 <script>
 const API = '';  // same origin
+
+// CSP-safe: data-w/data-color 속성 → element.style 적용 (style 속성은 CSP 차단, DOM 조작은 허용)
+function applyDynStyles(el) {
+  el.querySelectorAll('[data-w]').forEach(e => { e.style.width = e.getAttribute('data-w') + '%'; });
+  el.querySelectorAll('[data-color]').forEach(e => { e.style.color = e.getAttribute('data-color'); });
+}
 
 function timeAgo(isoStr) {
   const d = new Date(isoStr);
@@ -412,9 +435,10 @@ async function loadClones() {
         <span class="stat-label">포인트</span><span class="stat-val">${fmtNum(c.points)}</span>
         <span class="stat-label">잔고</span><span class="stat-val">${fmtNum(Math.floor(c.balance))}원</span>
       </div>
-      <div class="points-bar"><div class="points-fill" style="width:${pct}%"></div></div>
+      <div class="points-bar"><div class="points-fill" data-w="${pct}"></div></div>
     </div>`;
   }).join('');
+  applyDynStyles(document.getElementById('clone-grid'));
 }
 
 // ── 리더보드 ──────────────────────────────────────────
@@ -425,7 +449,7 @@ async function loadLeaderboard() {
   document.getElementById('leaderboard').innerHTML = ranks.map((c,i) => `
     <div class="lb-row">
       <span class="lb-rank ${medals[i]||''}">${i+1}</span>
-      <span class="persona-badge p-${c.personality}" style="font-size:10px">${PERSONA_SHORT[c.personality]||c.personality}</span>
+      <span class="persona-badge p-${c.personality}">${PERSONA_SHORT[c.personality]||c.personality}</span>
       <span class="lb-name">${c.name}</span>
       <span class="lb-bal">${fmtNum(Math.floor(c.balance))}원</span>
       <span class="lb-pts">${fmtNum(c.points)}pt</span>
@@ -449,13 +473,14 @@ async function loadFatigue() {
     return `<div class="fatigue-row">
       <span class="fatigue-name">${f.name||'?'}</span>
       <div class="fatigue-bar-wrap">
-        <div class="fatigue-fill ${cls}" style="width:${lv}%"></div>
+        <div class="fatigue-fill ${cls}" data-w="${lv}"></div>
       </div>
-      <span class="fatigue-pct" style="color:${lv>=80?'#ef4444':lv>=50?'#f59e0b':'#22c55e'}">${lv}%</span>
+      <span class="fatigue-pct" data-color="${lv>=80?'#ef4444':lv>=50?'#f59e0b':'#22c55e'}">${lv}%</span>
       <span class="fatigue-status">${status}</span>
-      <span style="font-size:10px;color:#8b5cf6;width:52px">😴${rst}%</span>
+      <span class="rest-chip">😴${rst}%</span>
     </div>`;
   }).join('');
+  applyDynStyles(document.getElementById('fatigue-panel'));
 }
 
 // ── 채널 통계 ─────────────────────────────────────────
@@ -469,10 +494,11 @@ async function loadComms() {
     const pct = Math.round((s.cnt/total)*100);
     return `<div class="comm-row">
       <span class="comm-label">${labelMap[s.channel]||s.channel}</span>
-      <div class="comm-bar-wrap"><div class="comm-bar ${colorMap[s.channel]||''}" style="width:${pct}%"></div></div>
+      <div class="comm-bar-wrap"><div class="comm-bar ${colorMap[s.channel]||''}" data-w="${pct}"></div></div>
       <span class="comm-cnt">${fmtNum(s.cnt)}</span>
     </div>`;
   }).join('');
+  applyDynStyles(document.getElementById('comms-summary'));
 }
 
 // ── SNS 활동 로그 ─────────────────────────────────────
@@ -484,9 +510,9 @@ async function loadSnsLog() {
     const cls = s.action === 'like' ? 'act-sns' : s.action === 'share' ? 'act-reply' : 'act-sns';
     return `<div class="log-line">
       <span class="ts">${timeAgo(s.created_at)}</span>
-      <span class="p-${s.personality}" style="font-size:10px;padding:1px 5px;border-radius:3px;font-weight:700">${PERSONA_SHORT[s.personality]||''}</span>
-      <span style="margin-left:5px">${s.name}</span>
-      <span class="${cls}" style="margin-left:5px">• ${actLabel[s.action]||s.action} +${s.points_earned}pt</span>
+      <span class="persona-badge p-${s.personality} badge-sm3">${PERSONA_SHORT[s.personality]||''}</span>
+      <span class="ml-5">${s.name}</span>
+      <span class="${cls} ml-5">• ${actLabel[s.action]||s.action} +${s.points_earned}pt</span>
     </div>`;
   }).join('');
 }
@@ -529,7 +555,7 @@ async function openDrawer(id) {
   const overlay = document.getElementById('drawer-overlay');
   overlay.classList.add('open');
   document.getElementById('drawer-body').innerHTML =
-    '<div style="padding:40px;text-align:center;color:var(--muted)">불러오는 중...</div>';
+    '<div class="loading-center">불러오는 중...</div>';
 
   const d = await fetch(API + '/clone-detail/' + id).then(r=>r.json());
   const c    = d.clone      || {};
@@ -553,8 +579,8 @@ async function openDrawer(id) {
     const v = Math.round(val||0);
     return `<div class="need-row">
       <span class="need-label">${label}</span>
-      <div class="need-bar-wrap"><div class="need-fill ${cls}" style="width:${v}%"></div></div>
-      <span class="need-pct" style="color:${v>=70?'#ef4444':v>=40?'#f59e0b':'#94a3b8'}">${v}%</span>
+      <div class="need-bar-wrap"><div class="need-fill ${cls}" data-w="${v}"></div></div>
+      <span class="need-pct" data-color="${v>=70?'#ef4444':v>=40?'#f59e0b':'#94a3b8'}">${v}%</span>
     </div>`;
   };
 
@@ -563,13 +589,13 @@ async function openDrawer(id) {
     const sc = a.affinity || 0;
     const w  = Math.round(Math.abs(sc)/affMax*100);
     const bar = sc >= 0
-      ? `<div class="aff-fill-pos" style="width:${w}%"></div>`
-      : `<div class="aff-fill-neg" style="width:${w}%"></div>`;
+      ? `<div class="aff-fill-pos" data-w="${w}"></div>`
+      : `<div class="aff-fill-neg" data-w="${w}"></div>`;
     return `<div class="aff-row">
-      <span class="persona-badge p-${a.target_personality}" style="font-size:9px;padding:1px 4px">${PERSONA_SHORT[a.target_personality]||''}</span>
+      <span class="persona-badge p-${a.target_personality} badge-xs">${PERSONA_SHORT[a.target_personality]||''}</span>
       <span class="aff-name">${a.target_name}</span>
       <div class="aff-bar-wrap">${bar}</div>
-      <span class="aff-score" style="color:${sc>=0?'#22c55e':'#ef4444'}">${sc>0?'+':''}${sc}</span>
+      <span class="aff-score" data-color="${sc>=0?'#22c55e':'#ef4444'}">${sc>0?'+':''}${sc}</span>
     </div>`;
   }).join('');
 
@@ -580,9 +606,9 @@ async function openDrawer(id) {
     return `<div class="d-msg">
       <div class="d-msg-head">
         <span class="ch-badge ch-${m.channel}">${chIcon[m.channel]||''} ${m.channel}</span>
-        <span style="color:var(--muted);font-size:11px">${label}</span>
-        ${m.replied?'<span style="color:#22c55e;font-size:10px">답장완료</span>':''}
-        ${m.read_flag===0?'<span style="color:#ef4444;font-size:10px">미읽음</span>':''}
+        <span class="c-muted-sm">${label}</span>
+        ${m.replied?'<span class="c-reply-ok">답장완료</span>':''}
+        ${m.read_flag===0?'<span class="c-unread">미읽음</span>':''}
         <span class="d-msg-time">${timeAgo(m.created_at)}</span>
       </div>
       <div class="d-msg-body">${body}</div>
@@ -592,18 +618,19 @@ async function openDrawer(id) {
   const snsRows = sns.map(s =>
     `<div class="d-sns-row">
       <span class="d-sns-act">${actLabel[s.action]||s.action}</span>
-      <span style="color:var(--muted);font-size:11px">${timeAgo(s.created_at)}</span>
+      <span class="c-muted-sm">${timeAgo(s.created_at)}</span>
       <span class="d-sns-pts">+${s.points_earned}pt</span>
     </div>`).join('');
 
   const bankRows = bank.map(b =>
     `<div class="d-sns-row">
-      <span style="color:#7dd3fc">${b.type}</span>
-      <span style="color:var(--muted);font-size:11px">${timeAgo(b.created_at)}</span>
-      <span class="d-sns-pts" style="color:${b.amount>=0?'#22c55e':'#ef4444'}">${b.amount>=0?'+':''}${fmtNum(b.amount)}원</span>
+      <span class="c-blue">${b.type}</span>
+      <span class="c-muted-sm">${timeAgo(b.created_at)}</span>
+      <span class="d-sns-pts" data-color="${b.amount>=0?'#22c55e':'#ef4444'}">${b.amount>=0?'+':''}${fmtNum(b.amount)}원</span>
     </div>`).join('');
 
-  document.getElementById('drawer-body').innerHTML = `
+  const drawerBody = document.getElementById('drawer-body');
+  drawerBody.innerHTML = `
     <!-- 존재성 -->
     <div class="d-section">
       <div class="d-section-title">🧬 존재성</div>
@@ -630,33 +657,34 @@ async function openDrawer(id) {
     <!-- 관계 -->
     <div class="d-section">
       <div class="d-section-title">🤝 관계 (호감도)</div>
-      ${affs.length ? affRows : '<span style="color:var(--muted);font-size:12px">기억 없음</span>'}
+      ${affs.length ? affRows : '<span class="c-muted-xs">기억 없음</span>'}
     </div>
 
     <!-- 받은 메시지 -->
     <div class="d-section">
       <div class="d-section-title">📬 받은 메시지 (최근 12건)</div>
-      ${inbox.length ? inbox.map(m=>msgRow(m,'in')).join('') : '<span style="color:var(--muted);font-size:12px">없음</span>'}
+      ${inbox.length ? inbox.map(m=>msgRow(m,'in')).join('') : '<span class="c-muted-xs">없음</span>'}
     </div>
 
     <!-- 보낸 메시지 -->
     <div class="d-section">
       <div class="d-section-title">📤 보낸 메시지 (최근 12건)</div>
-      ${sent.length ? sent.map(m=>msgRow(m,'out')).join('') : '<span style="color:var(--muted);font-size:12px">없음</span>'}
+      ${sent.length ? sent.map(m=>msgRow(m,'out')).join('') : '<span class="c-muted-xs">없음</span>'}
     </div>
 
     <!-- SNS 활동 -->
     <div class="d-section">
       <div class="d-section-title">📢 SNS 활동 (최근 20건)</div>
-      ${sns.length ? snsRows : '<span style="color:var(--muted);font-size:12px">없음</span>'}
+      ${sns.length ? snsRows : '<span class="c-muted-xs">없음</span>'}
     </div>
 
     <!-- 은행 -->
     <div class="d-section">
       <div class="d-section-title">🏦 은행 내역 (최근 15건)</div>
-      ${bank.length ? bankRows : '<span style="color:var(--muted);font-size:12px">없음</span>'}
+      ${bank.length ? bankRows : '<span class="c-muted-xs">없음</span>'}
     </div>
   `;
+  applyDynStyles(drawerBody);
 }
 
 // ── 수신함 확인 ──────────────────────────────────────
@@ -669,8 +697,8 @@ async function loadInboxActivity() {
   document.getElementById('inbox-summary').innerHTML = summary.map(s => {
     const unread = s.unread || 0;
     return `<div class="inbox-chip">
-      <span class="persona-badge p-${s.personality}" style="font-size:9px;padding:1px 5px">${PERSONA_SHORT[s.personality]||''}</span>
-      <span style="font-weight:600">${s.name}</span>
+      <span class="persona-badge p-${s.personality} badge-xs2">${PERSONA_SHORT[s.personality]||''}</span>
+      <span class="fw-600">${s.name}</span>
       ${unread > 0 ? `<span class="unread-badge">미읽음 ${unread}</span>` : ''}
       <span class="replied-cnt">답장 ${s.replied_cnt||0}</span>
       <span class="total-cnt">/ 총 ${s.total_received}</span>
