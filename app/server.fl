@@ -150,6 +150,70 @@
 (defn handle-health [req]
   (server_json {"status" "ok" "db" DB "ts" (now_ms)}))
 
+;; ── 관리자 핸들러 ─────────────────────────────────────
+
+(defn handle-admin-stats [req]
+  (let [msg  (get (nth (db_query DB "SELECT COUNT(*) as c FROM messages" []) 0) "c")
+        sns  (get (nth (db_query DB "SELECT COUNT(*) as c FROM sns_logs" []) 0) "c")
+        bank (get (nth (db_query DB "SELECT COUNT(*) as c FROM bank_logs" []) 0) "c")
+        shop (get (nth (db_query DB "SELECT COUNT(*) as c FROM shop_logs" []) 0) "c")
+        mem  (get (nth (db_query DB "SELECT COUNT(*) as c FROM clone_memories" []) 0) "c")]
+    (server_json {"messages" msg "sns_logs" sns "bank_logs" bank "shop_logs" shop "memories" mem})))
+
+(defn handle-admin-fatigue-reset [req]
+  (do
+    (db_exec DB "UPDATE clone_fatigue SET level=0" [])
+    (server_json {"status" "ok" "msg" "피로도 전체 초기화"})))
+
+(defn handle-admin-fatigue-set [req]
+  (let [clone-id (server_req_query req "clone_id")
+        level    (server_req_query req "level")]
+    (do
+      (db_exec DB "UPDATE clone_fatigue SET level=? WHERE clone_id=?" [level clone-id])
+      (server_json {"status" "ok"}))))
+
+(defn handle-admin-needs-reset [req]
+  (do
+    (db_exec DB "UPDATE clone_needs SET loneliness=10, anxiety=10, ambition=50, curiosity=50, rest=10" [])
+    (server_json {"status" "ok" "msg" "욕구 전체 초기화"})))
+
+(defn handle-admin-clear-messages [req]
+  (let [channel (server_req_query req "channel")]
+    (do
+      (if (= channel "all")
+        (db_exec DB "DELETE FROM messages" [])
+        (db_exec DB "DELETE FROM messages WHERE channel=?" [channel]))
+      (server_json {"status" "ok" "msg" (str "메시지 삭제: " channel)}))))
+
+(defn handle-admin-clear-sns [req]
+  (do
+    (db_exec DB "DELETE FROM sns_logs" [])
+    (server_json {"status" "ok"})))
+
+(defn handle-admin-clear-bank [req]
+  (do
+    (db_exec DB "DELETE FROM bank_logs" [])
+    (server_json {"status" "ok"})))
+
+(defn handle-admin-clear-shop [req]
+  (do
+    (db_exec DB "DELETE FROM shop_logs" [])
+    (server_json {"status" "ok"})))
+
+(defn handle-admin-clear-memories [req]
+  (do
+    (db_exec DB "DELETE FROM clone_memories" [])
+    (server_json {"status" "ok"})))
+
+(defn handle-admin-clone-set [req]
+  (let [id    (server_req_query req "id")
+        field (server_req_query req "field")
+        value (server_req_query req "value")]
+    (do
+      (if (= field "points")  (db_exec DB (str "UPDATE clones SET points="  value " WHERE id=" id) []) nil)
+      (if (= field "balance") (db_exec DB (str "UPDATE clones SET balance=" value " WHERE id=" id) []) nil)
+      (server_json {"status" "ok"}))))
+
 ;; ── 라우팅 ───────────────────────────────────────────
 
 (server_get  "/"                "handle-dashboard")
@@ -172,6 +236,17 @@
 (server_get  "/inbox-activity"  "handle-inbox-activity")
 (server_post "/tick"            "handle-tick")
 (server_get  "/health"          "handle-health")
+;; 관리자
+(server_get  "/admin/stats"            "handle-admin-stats")
+(server_post "/admin/fatigue/reset"    "handle-admin-fatigue-reset")
+(server_post "/admin/fatigue/set"      "handle-admin-fatigue-set")
+(server_post "/admin/needs/reset"      "handle-admin-needs-reset")
+(server_post "/admin/clear/messages"   "handle-admin-clear-messages")
+(server_post "/admin/clear/sns"        "handle-admin-clear-sns")
+(server_post "/admin/clear/bank"       "handle-admin-clear-bank")
+(server_post "/admin/clear/shop"       "handle-admin-clear-shop")
+(server_post "/admin/clear/memories"   "handle-admin-clear-memories")
+(server_post "/admin/clone/set"        "handle-admin-clone-set")
 
 ;; 30초 자동 틱
 (defn auto-tick [] (village-tick DB))

@@ -282,6 +282,69 @@
   #refresh-dot.spin { animation: blink 0.5s; }
   @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0.2} }
 
+  /* 탭 */
+  .tab-bar { display: flex; gap: 4px; margin-left: 12px; }
+  .tab-btn {
+    background: none; border: 1px solid var(--border); color: var(--muted);
+    padding: 4px 12px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 600;
+  }
+  .tab-btn:hover { color: var(--text); border-color: #6366f1; }
+  .tab-btn.active { background: #6366f1; color: #fff; border-color: #6366f1; }
+  .tab-panel { display: none; }
+  .tab-panel.active { display: block; }
+
+  /* 관리자 패널 */
+  .admin-wrap { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+  .admin-card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
+  }
+  .admin-card-head {
+    display: flex; align-items: center; gap: 8px;
+    padding: 10px 16px; border-bottom: 1px solid var(--border);
+    font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--muted);
+  }
+  .admin-card-body { padding: 14px 16px; }
+  .admin-row { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--border); }
+  .admin-row:last-child { border-bottom: none; }
+  .admin-label { flex: 1; font-size: 13px; font-weight: 600; }
+  .admin-cnt { font-size: 12px; color: var(--muted); width: 70px; text-align: right; }
+  .admin-hint { font-size: 11px; color: var(--muted); }
+
+  /* 관리자 버튼 */
+  .btn-danger { background: #7f1d1d; color: #fca5a5; border: 1px solid #991b1b; padding: 4px 12px; border-radius: 5px; cursor: pointer; font-size: 12px; font-weight: 700; }
+  .btn-danger:hover { background: #991b1b; }
+  .btn-warn  { background: #451a03; color: #fed7aa; border: 1px solid #78350f; padding: 4px 12px; border-radius: 5px; cursor: pointer; font-size: 12px; font-weight: 700; }
+  .btn-warn:hover { background: #78350f; }
+  .btn-ok    { background: #14532d; color: #86efac; border: 1px solid #166534; padding: 4px 12px; border-radius: 5px; cursor: pointer; font-size: 12px; font-weight: 700; }
+  .btn-ok:hover { background: #166534; }
+  .btn-sm    { padding: 3px 8px; font-size: 11px; }
+  .admin-refresh { background: none; border: 1px solid var(--border); color: var(--muted); padding: 2px 8px; border-radius: 4px; cursor: pointer; font-size: 11px; margin-left: auto; }
+  .admin-refresh:hover { color: var(--text); }
+
+  /* 피로도 슬라이더 */
+  .fat-slider-row { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+  .fat-slider-row:last-child { border-bottom: none; }
+  .fat-sname { width: 80px; font-size: 12px; font-weight: 600; }
+  .fat-slider { flex: 1; accent-color: #6366f1; }
+  .fat-val { width: 36px; text-align: right; font-size: 12px; font-weight: 700; }
+
+  /* 클론 수치 편집 */
+  .clone-edit-row { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--border); font-size: 12px; }
+  .clone-edit-row:last-child { border-bottom: none; }
+  .ce-name { width: 90px; font-weight: 600; }
+  .ce-field { color: var(--muted); width: 40px; }
+  .ce-input { background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 3px 7px; border-radius: 4px; width: 90px; font-size: 12px; }
+  .ce-input:focus { outline: none; border-color: #6366f1; }
+
+  /* 토스트 */
+  #admin-toast {
+    position: fixed; bottom: 24px; right: 24px;
+    background: #1e293b; border: 1px solid var(--border); color: var(--text);
+    padding: 10px 16px; border-radius: 8px; font-size: 13px;
+    opacity: 0; transition: opacity .3s; pointer-events: none; z-index: 999;
+  }
+  #admin-toast.show { opacity: 1; }
+
   /* CSP-safe utility classes (inline style 대체) */
   .dname { font-weight:700; font-size:16px }
   .loading-center { padding:40px; text-align:center; color:var(--muted) }
@@ -319,11 +382,20 @@
 <header>
   <h1>🏘 AI Village</h1>
   <span id="health-badge" class="badge">●  연결 중</span>
+  <div class="tab-bar">
+    <button class="tab-btn active" data-tab="dashboard" id="tab-btn-dashboard">대시보드</button>
+    <button class="tab-btn" data-tab="admin" id="tab-btn-admin">⚙ 관리자</button>
+  </div>
   <span id="tick-result"></span>
   <span class="status-bar">자동갱신 5초 <span id="refresh-dot"></span></span>
   <button class="tick-btn" id="tick-btn">⚡ 틱 실행</button>
 </header>
 
+<!-- 토스트 -->
+<div id="admin-toast"></div>
+
+<!-- 대시보드 탭 -->
+<div id="tab-dashboard" class="tab-panel active">
 <div class="layout">
 
   <!-- 클론 현황 -->
@@ -392,6 +464,102 @@
   </div>
 
 </div>
+</div><!-- /tab-dashboard -->
+
+<!-- 관리자 탭 -->
+<div id="tab-admin" class="tab-panel">
+<div class="admin-wrap">
+
+  <!-- DB 현황 -->
+  <div class="admin-card">
+    <div class="admin-card-head">
+      🗄 DB 현황
+      <button class="admin-refresh" id="admin-stats-refresh">↻ 새로고침</button>
+    </div>
+    <div class="admin-card-body" id="admin-stats-body">
+      <div class="c-muted-xs">불러오는 중...</div>
+    </div>
+  </div>
+
+  <!-- 피로도 관리 -->
+  <div class="admin-card">
+    <div class="admin-card-head">
+      😴 피로도 관리
+      <button class="btn-warn btn-sm" id="fatigue-reset-btn" style="">전체 0 리셋</button>
+    </div>
+    <div class="admin-card-body" id="admin-fatigue-body">
+      <div class="c-muted-xs">불러오는 중...</div>
+    </div>
+  </div>
+
+  <!-- 욕구 관리 -->
+  <div class="admin-card">
+    <div class="admin-card-head">🧠 욕구 관리</div>
+    <div class="admin-card-body">
+      <div class="admin-row">
+        <span class="admin-label">욕구 전체 초기화</span>
+        <span class="admin-hint">외로움/불안=10 · 야망/호기심=50 · 휴식=10</span>
+        <button class="btn-warn btn-sm" id="needs-reset-btn">초기화</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 메시지 삭제 -->
+  <div class="admin-card">
+    <div class="admin-card-head">💬 메시지 삭제</div>
+    <div class="admin-card-body">
+      <div class="admin-row">
+        <span class="admin-label">📞 전화 메시지</span>
+        <button class="btn-danger btn-sm" data-clear-msg="phone">삭제</button>
+      </div>
+      <div class="admin-row">
+        <span class="admin-label">📢 SNS 메시지</span>
+        <button class="btn-danger btn-sm" data-clear-msg="sns">삭제</button>
+      </div>
+      <div class="admin-row">
+        <span class="admin-label">📧 이메일 메시지</span>
+        <button class="btn-danger btn-sm" data-clear-msg="email">삭제</button>
+      </div>
+      <div class="admin-row">
+        <span class="admin-label">🗑 전체 메시지</span>
+        <button class="btn-danger btn-sm" data-clear-msg="all">전체 삭제</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 로그 삭제 -->
+  <div class="admin-card">
+    <div class="admin-card-head">📋 로그 삭제</div>
+    <div class="admin-card-body">
+      <div class="admin-row">
+        <span class="admin-label">SNS 활동 로그</span>
+        <button class="btn-danger btn-sm" data-clear-log="sns">삭제</button>
+      </div>
+      <div class="admin-row">
+        <span class="admin-label">은행 거래 로그</span>
+        <button class="btn-danger btn-sm" data-clear-log="bank">삭제</button>
+      </div>
+      <div class="admin-row">
+        <span class="admin-label">상점 거래 로그</span>
+        <button class="btn-danger btn-sm" data-clear-log="shop">삭제</button>
+      </div>
+      <div class="admin-row">
+        <span class="admin-label">기억 데이터 (호감도)</span>
+        <button class="btn-danger btn-sm" data-clear-log="memories">삭제</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 클론 수치 수정 -->
+  <div class="admin-card">
+    <div class="admin-card-head">🧬 클론 수치 수정</div>
+    <div class="admin-card-body" id="admin-clones-body">
+      <div class="c-muted-xs">불러오는 중...</div>
+    </div>
+  </div>
+
+</div>
+</div><!-- /tab-admin -->
 
 <script>
 const API = '';  // same origin
@@ -802,6 +970,157 @@ async function refreshAll() {
 // 초기 로드 + 5초 자동갱신
 refreshAll();
 setInterval(refreshAll, 5000);
+
+// ── 탭 전환 ──────────────────────────────────────────
+function switchTab(name) {
+  document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  document.getElementById('tab-' + name).classList.add('active');
+  document.getElementById('tab-btn-' + name).classList.add('active');
+  if (name === 'admin') loadAdminAll();
+}
+document.querySelectorAll('.tab-btn').forEach(btn => {
+  btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+});
+
+// ── 관리자 토스트 ─────────────────────────────────────
+function showToast(msg, ok) {
+  const t = document.getElementById('admin-toast');
+  t.textContent = (ok ? '✅ ' : '❌ ') + msg;
+  t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 2500);
+}
+
+// ── 관리자 API 호출 헬퍼 ─────────────────────────────
+async function adminPost(url, label) {
+  try {
+    const r = await fetch(API + url, {method:'POST'}).then(r=>r.json());
+    showToast(label + ' 완료', true);
+    loadAdminAll();
+    return r;
+  } catch(e) {
+    showToast(label + ' 실패', false);
+  }
+}
+
+// ── DB 현황 ───────────────────────────────────────────
+async function loadAdminStats() {
+  const r = await fetch(API + '/admin/stats').then(r=>r.json());
+  document.getElementById('admin-stats-body').innerHTML = `
+    <div class="admin-row">
+      <span class="admin-label">💬 메시지</span>
+      <span class="admin-cnt">${fmtNum(r.messages)}건</span>
+    </div>
+    <div class="admin-row">
+      <span class="admin-label">📢 SNS 로그</span>
+      <span class="admin-cnt">${fmtNum(r.sns_logs)}건</span>
+    </div>
+    <div class="admin-row">
+      <span class="admin-label">🏦 은행 로그</span>
+      <span class="admin-cnt">${fmtNum(r.bank_logs)}건</span>
+    </div>
+    <div class="admin-row">
+      <span class="admin-label">🛍 상점 로그</span>
+      <span class="admin-cnt">${fmtNum(r.shop_logs)}건</span>
+    </div>
+    <div class="admin-row">
+      <span class="admin-label">🧠 기억 (호감도)</span>
+      <span class="admin-cnt">${fmtNum(r.memories)}건</span>
+    </div>`;
+}
+
+// ── 피로도 슬라이더 ───────────────────────────────────
+async function loadAdminFatigue() {
+  const r = await fetch(API + '/needs').then(r=>r.json());
+  const fatigue = r.fatigue || [];
+  document.getElementById('admin-fatigue-body').innerHTML = fatigue.map(f => {
+    const lv = Math.round(f.level || 0);
+    return `<div class="fat-slider-row">
+      <span class="fat-sname">${f.name||'?'}</span>
+      <input type="range" class="fat-slider" min="0" max="100" value="${lv}"
+             data-clone-id="${f.clone_id}" id="fat-slider-${f.clone_id}">
+      <span class="fat-val" id="fat-val-${f.clone_id}">${lv}%</span>
+    </div>`;
+  }).join('');
+
+  // 슬라이더 실시간 표시 + blur 시 저장
+  fatigue.forEach(f => {
+    const sl = document.getElementById('fat-slider-' + f.clone_id);
+    const vl = document.getElementById('fat-val-'    + f.clone_id);
+    sl.addEventListener('input', () => { vl.textContent = sl.value + '%'; });
+    sl.addEventListener('change', async () => {
+      await fetch(API + `/admin/fatigue/set?clone_id=${f.clone_id}&level=${sl.value}`, {method:'POST'});
+      showToast(f.name + ' 피로도 → ' + sl.value + '%', true);
+    });
+  });
+}
+
+// ── 클론 수치 편집 ────────────────────────────────────
+async function loadAdminClones() {
+  const r = await fetch(API + '/status').then(r=>r.json());
+  const clones = r.clones || [];
+  document.getElementById('admin-clones-body').innerHTML = clones.map(c => `
+    <div class="clone-edit-row">
+      <span class="ce-name">
+        <span class="persona-badge p-${c.personality} badge-xs">${PERSONA_SHORT[c.personality]||''}</span>
+        ${c.name}
+      </span>
+      <span class="ce-field">포인트</span>
+      <input class="ce-input" type="number" value="${c.points}" data-clone-id="${c.id}" data-field="points" min="0">
+      <span class="ce-field">잔고</span>
+      <input class="ce-input" type="number" value="${Math.floor(c.balance)}" data-clone-id="${c.id}" data-field="balance" min="0">
+      <button class="btn-ok btn-sm" data-save-clone="${c.id}">저장</button>
+    </div>`).join('');
+
+  document.getElementById('admin-clones-body').querySelectorAll('[data-save-clone]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.saveClone;
+      const inputs = document.getElementById('admin-clones-body')
+        .querySelectorAll(`[data-clone-id="${id}"]`);
+      for (const inp of inputs) {
+        await fetch(API + `/admin/clone/set?id=${id}&field=${inp.dataset.field}&value=${inp.value}`, {method:'POST'});
+      }
+      showToast('클론_' + id + ' 저장', true);
+    });
+  });
+}
+
+// ── 관리자 전체 로드 ──────────────────────────────────
+async function loadAdminAll() {
+  await Promise.allSettled([loadAdminStats(), loadAdminFatigue(), loadAdminClones()]);
+}
+
+// ── 관리자 버튼 이벤트 ───────────────────────────────
+document.getElementById('admin-stats-refresh').addEventListener('click', loadAdminStats);
+
+document.getElementById('fatigue-reset-btn').addEventListener('click', () => {
+  if (confirm('피로도를 전체 0으로 리셋할까요?'))
+    adminPost('/admin/fatigue/reset', '피로도 리셋');
+});
+
+document.getElementById('needs-reset-btn').addEventListener('click', () => {
+  if (confirm('욕구 수치를 초기화할까요?'))
+    adminPost('/admin/needs/reset', '욕구 초기화');
+});
+
+// 메시지 삭제 버튼 (data-clear-msg)
+document.querySelectorAll('[data-clear-msg]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const ch = btn.dataset.clearMsg;
+    const label = ch === 'all' ? '전체 메시지' : ch + ' 메시지';
+    if (confirm(label + '를 삭제할까요?'))
+      adminPost('/admin/clear/messages?channel=' + ch, label + ' 삭제');
+  });
+});
+
+// 로그 삭제 버튼 (data-clear-log)
+document.querySelectorAll('[data-clear-log]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const tp = btn.dataset.clearLog;
+    if (confirm(tp + ' 로그를 삭제할까요?'))
+      adminPost('/admin/clear/' + tp, tp + ' 로그 삭제');
+  });
+});
 </script>
 </body>
 </html>
