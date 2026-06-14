@@ -16,6 +16,17 @@
 ;; 직업 테이블 + 배정
 (work-ensure-tables DB)
 (work-seed DB (clones-list DB))
+;; 마을 설정 테이블 (time_scale 등)
+(db_exec DB "CREATE TABLE IF NOT EXISTS village_config (key TEXT PRIMARY KEY, value TEXT)" [])
+(db_exec DB "INSERT OR IGNORE INTO village_config(key,value) VALUES('time_scale','1')" [])
+
+;; 설정 헬퍼
+(defn config-get-scale [db]
+  (let [rows (db_query db "SELECT CAST(value AS INTEGER) as v FROM village_config WHERE key='time_scale'" [])]
+    (if (> (length rows) 0) (* 1 (get (nth rows 0) "v")) 1)))
+
+(defn config-set-scale [db val]
+  (db_exec db "UPDATE village_config SET value=? WHERE key='time_scale'" [val]))
 ;; 욕구 + 피로도 초기화
 (map (fn [c]
   (do
@@ -223,6 +234,19 @@
     (db_exec DB "DELETE FROM clone_memories" [])
     (server_json {"status" "ok"})))
 
+(defn handle-admin-timescale-get [req]
+  (server_json {"scale" (config-get-scale DB)}))
+
+(defn handle-admin-timescale-set [req]
+  (let [nums  (extract_numbers (server_req_query req "scale"))
+        scale (if (> (length nums) 0) (* 1 (nth nums 0)) 1)]
+    (if (or (< scale 1) (> scale 100))
+      (server_status 400 {"error" "scale must be 1–100"})
+      (do
+        (config-set-scale DB scale)
+        (println (str "[⏱] 시간 배율 → " scale "x"))
+        (server_json {"scale" scale "msg" (str scale "x 배속 적용")})))))
+
 (defn handle-admin-clone-set [req]
   (let [id    (server_req_query req "id")
         field (server_req_query req "field")
@@ -266,6 +290,8 @@
 (server_post "/admin/clear/shop"       "handle-admin-clear-shop")
 (server_post "/admin/clear/memories"   "handle-admin-clear-memories")
 (server_post "/admin/clone/set"        "handle-admin-clone-set")
+(server_get  "/admin/timescale"        "handle-admin-timescale-get")
+(server_post "/admin/timescale"        "handle-admin-timescale-set")
 
 ;; 30초 자동 틱
 (defn auto-tick [] (village-tick DB))
@@ -543,17 +569,19 @@
         loneliness (if (= needs nil) 0 (* 1.0 (get needs "loneliness")))
         ambition   (if (= needs nil) 0 (* 1.0 (get needs "ambition")))
         fat        (fatigue-get db cid)
-        ;; 15분 내 독백 있으면 쿨다운
+        ;; 쿨다운 = 15분 / scale (10x → 1.5분)
+        scale      (config-get-scale db)
+        cool-mins  (str "-" (floor (/ 15 scale)) " minutes")
         cooldown   (get (nth (db_query db
           "SELECT COUNT(*) as c FROM clone_memories
            WHERE clone_id=? AND event_type='monologue'
-           AND created_at > datetime('now','-15 minutes')" [cid]) 0) "c")
+           AND created_at > datetime('now',?)" [cid cool-mins]) 0) "c")
         work-done  (db_query db
           "SELECT detail FROM clone_memories WHERE clone_id=? AND event_type='work_done'
-           AND created_at > datetime('now','-15 minutes') ORDER BY id DESC LIMIT 1" [cid])
+           AND created_at > datetime('now',?)" [cid cool-mins])
         ignored    (db_query db
           "SELECT detail FROM clone_memories WHERE clone_id=? AND event_type='was-ignored'
-           AND created_at > datetime('now','-15 minutes') ORDER BY id DESC LIMIT 1" [cid])]
+           AND created_at > datetime('now',?)" [cid cool-mins])]
     (if (> cooldown 0)
       nil
       (let [trigger (cond
@@ -605,7 +633,9 @@
               nil)))))))
 
 (defn monologue-tick []
-  (let [clones (clones-list DB)]
+  (let [clones    (clones-list DB)
+        scale     (config-get-scale DB)
+        cool-mins (str "-" (floor (/ 15 scale)) " minutes")]
     (let [triggered (filter (fn [clone]
       (let [cid        (get clone "id")
             needs      (nth (db_query DB "SELECT * FROM clone_needs WHERE clone_id=?" [cid]) 0)
@@ -614,13 +644,13 @@
             cooldown   (get (nth (db_query DB
               "SELECT COUNT(*) as c FROM clone_memories
                WHERE clone_id=? AND event_type='monologue'
-               AND created_at > datetime('now','-15 minutes')" [cid]) 0) "c")
+               AND created_at > datetime('now',?)" [cid cool-mins]) 0) "c")
             work-done  (db_query DB
               "SELECT 1 FROM clone_memories WHERE clone_id=? AND event_type='work_done'
-               AND created_at > datetime('now','-15 minutes') LIMIT 1" [cid])
+               AND created_at > datetime('now',?) LIMIT 1" [cid cool-mins])
             ignored    (db_query DB
               "SELECT 1 FROM clone_memories WHERE clone_id=? AND event_type='was-ignored'
-               AND created_at > datetime('now','-15 minutes') LIMIT 1" [cid])]
+               AND created_at > datetime('now',?) LIMIT 1" [cid cool-mins])]
         (and (= cooldown 0)
              (or (> (length work-done) 0)
                  (> (length ignored) 0)

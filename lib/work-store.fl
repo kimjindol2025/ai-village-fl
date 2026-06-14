@@ -72,8 +72,8 @@
            "생산 중: " (get job "output_name") "\n"
            "총 누적 수입: " (get job "total_earned") "원\n"))))
 
-;; 틱당 근무 처리 — 0.25시간 누적, 8시간 완료 시 급여 지급
-(defn work-tick-one [db clone]
+;; 틱당 근무 처리 — scale배 시간 누적, 8시간 완료 시 급여 지급
+(defn work-tick-one [db clone scale]
   (let [cid   (get clone "id")
         cname (get clone "name")
         fat   (fatigue-get db cid)
@@ -83,7 +83,7 @@
       (if (> fat 80.0)
         (println (str "  [조퇴] " cname " 피로" (floor fat) "% — 오늘 근무 불가"))
         (let [hours  (* 1.0 (get job "work_hours"))
-              new-h  (+ hours 0.25)
+              new-h  (+ hours (* 0.25 scale))
               wage   (* 1 (get job "hourly_wage"))
               jname  (get job "job_name")
               oname  (get job "output_name")]

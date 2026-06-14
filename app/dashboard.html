@@ -37,6 +37,16 @@
   .tick-btn:active { transform: scale(0.97); }
   .status-bar { font-size: 12px; color: var(--muted); margin-left: auto; }
   #tick-result { font-size: 12px; color: var(--green); margin-left: 8px; }
+  /* 배율 컨트롤 */
+  .scale-group { display: flex; align-items: center; gap: 6px; }
+  .scale-label { font-size: 11px; color: var(--muted); }
+  .scale-btn {
+    background: var(--border); color: var(--text); border: none;
+    padding: 4px 10px; border-radius: 5px; cursor: pointer; font-size: 12px; font-weight: 700;
+    transition: background 0.15s;
+  }
+  .scale-btn:hover { background: #3a3d4a; }
+  .scale-btn.active { background: #6366f1; color: #fff; }
 
   /* 레이아웃 */
   .layout { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding: 16px; }
@@ -436,6 +446,13 @@
     <button class="tab-btn" data-tab="admin" id="tab-btn-admin">⚙ 관리자</button>
   </div>
   <span id="tick-result"></span>
+  <div class="scale-group">
+    <span class="scale-label">⏱ 배율</span>
+    <button class="scale-btn" data-scale="1">1x</button>
+    <button class="scale-btn" data-scale="5">5x</button>
+    <button class="scale-btn" data-scale="10">10x</button>
+    <button class="scale-btn" data-scale="30">30x</button>
+  </div>
   <span class="status-bar">자동갱신 15초 <span id="refresh-dot"></span></span>
   <button class="tick-btn" id="tick-btn">⚡ 틱 실행</button>
 </header>
@@ -1183,6 +1200,28 @@ async function refreshAll() {
   ]);
   dot.classList.remove('spin');
 }
+
+// ── 시간 배율 컨트롤 ─────────────────────────────────
+async function loadScale() {
+  const r = await fetch(API + '/admin/timescale').then(r=>r.json()).catch(()=>({scale:1}));
+  const cur = r.scale || 1;
+  document.querySelectorAll('.scale-btn').forEach(btn => {
+    btn.classList.toggle('active', parseInt(btn.dataset.scale) === cur);
+  });
+}
+
+document.querySelectorAll('.scale-btn').forEach(btn => {
+  btn.addEventListener('click', async () => {
+    const scale = parseInt(btn.dataset.scale);
+    await fetch(API + '/admin/timescale?scale=' + scale, {method: 'POST'});
+    document.querySelectorAll('.scale-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    showToast(`⏱ ${scale}x 배속 적용`, true);
+  });
+});
+
+// 초기 배율 표시
+loadScale();
 
 // 초기 로드 + 15초 자동갱신 (11req×4회=44req/분, 레이트리밋 500/60s)
 refreshAll();

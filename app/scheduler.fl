@@ -57,7 +57,21 @@
 
                 ;; ── 외로움 → 관계 기반 채널 선택 ────────
                 (= dominant "loneliness")
-                  (let [best-id (memory-best-target-id db cid)
+                  (let [;; COMMUNICATOR 목적: 아직 연결 안 된 클론 우선
+                        ;; INTEGRATOR 목적: 갈등 탐지 → 그쪽으로 연락
+                        goal-id (cond
+                          (= persona "COMMUNICATOR")
+                            (memory-unknown-target-id db cid clones)
+                          (= persona "INTEGRATOR")
+                            (let [conflict (db_query db
+                                  "SELECT target_id FROM clone_memories WHERE clone_id=?
+                                   GROUP BY target_id HAVING SUM(weight) < -15
+                                   ORDER BY SUM(weight) ASC LIMIT 1" [cid])]
+                              (if (> (length conflict) 0)
+                                (get (nth conflict 0) "target_id")
+                                nil))
+                          nil)
+                        best-id (if (= goal-id nil) (memory-best-target-id db cid) goal-id)
                         others  (filter (fn [c] (not (= (get c "id") cid))) clones)
                         target  (if (= best-id nil)
                                   (nth others (rand-int (length others)))
@@ -95,13 +109,21 @@
                               (str "전화 대신 이메일 (호감" aff " / 전화피로비" phone-cost ")"))
                             (println (str "  [전화회피→이메일] " cname "→" tname
                                          " (전화피로" phone-cost "%)")))
-                        ;; 호감도 -15 이하 → 싫은 사람 피하고 SNS
+                        ;; 호감도 -15 이하 → INTEGRATOR면 중재, 아니면 회피
                         (< aff -15)
-                          (do
-                            (msg-send db cid nil "sns" nil
-                              (sns-body cname persona points balance nil))
-                            (fatigue-add db cid sns-cost)
-                            (println (str "  [회피→SNS] " cname " (" tname " 피함 호감" aff ")")))
+                          (if (= persona "INTEGRATOR")
+                            (do
+                              (msg-send db cid tid "email"
+                                "[화해 제안]"
+                                (str cname ": 우리 사이가 불편한 것 같아. 이야기해볼 수 있을까?"))
+                              (fatigue-add db cid email-cost)
+                              (memory-add db cid tid "mediate" 8 "갈등 중재 시도")
+                              (println (str "  [🤝중재] " cname "→" tname " (갈등" aff "pt 해소 시도)")))
+                            (do
+                              (msg-send db cid nil "sns" nil
+                                (sns-body cname persona points balance nil))
+                              (fatigue-add db cid sns-cost)
+                              (println (str "  [회피→SNS] " cname " (" tname " 피함 호감" aff ")"))))
                         ;; 그 외 → 이메일
                         true
                           (do
@@ -147,7 +169,16 @@
                           (msg-send db cid nil "sns" nil
                             (str "🔥 " cname " " points "pt! "
                                  (get top "name") "(" (get top "points") "pt) 따라잡는 중!"))
-                          (memory-add db cid (get top "id") "rival" -3 "라이벌 의식"))
+                          (memory-add db cid (get top "id") "rival" -3 "라이벌 의식")
+                          ;; LEADER 목적: 1등에게 직접 도전장 이메일
+                          (if (= persona "LEADER")
+                            (do
+                              (msg-send db cid (get top "id") "email"
+                                "도전장"
+                                (str cname "(" points "pt): 나는 반드시 "
+                                     (get top "name") "(" (get top "points") "pt)를 이길 것이다."))
+                              (println (str "  [🏆도전] " cname " → " (get top "name") " 직접 이메일")))
+                            nil))
                         nil)
                       (needs-satisfy db cid "ambition" 22.0)
                       (println (str "  [야망→도전] " cname " 공유+" pts "pt"))))
@@ -236,10 +267,12 @@
 ;; ── 메인 틱 ──────────────────────────────────────────
 
 (defn village-tick [db]
-  (let [clones (clones-list db)
+  (let [scale-rows (db_query db "SELECT CAST(value AS INTEGER) as v FROM village_config WHERE key='time_scale'" [])
+        scale      (if (> (length scale-rows) 0) (* 1 (get (nth scale-rows 0) "v")) 1)
+        clones (clones-list db)
         total  (length clones)]
     (do
-      (println (str "[tick] " (now_iso) " — 기억+욕구 엔진 v2"))
+      (println (str "[tick] " (now_iso) " — 기억+욕구 엔진 v2 [" scale "x배속]"))
       (map (fn [clone]
         (let [cid     (get clone "id")
               persona (get clone "personality")
@@ -253,7 +286,7 @@
             (process-inbox db clone)
             (needs-tick db cid persona balance rank total)
             (clone-act db clone clones)
-            (work-tick-one db clone)
+            (work-tick-one db clone scale)
             nil)))
         clones)
       (println "[tick] 완료"))))
