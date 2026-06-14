@@ -56,6 +56,17 @@
       (get (nth unknown (rand-int (length unknown))) "id")
       nil)))
 
+(defn memory-affinities [db clone-id]
+  ;; 이 클론이 각 상대에 대해 가진 호감도 합산 목록
+  (db_query db
+    "SELECT m.target_id, c.name as target_name, c.personality as target_personality,
+            COALESCE(SUM(m.weight), 0) as affinity
+     FROM clone_memories m JOIN clones c ON m.target_id=c.id
+     WHERE m.clone_id=?
+     GROUP BY m.target_id, c.name, c.personality
+     ORDER BY affinity DESC"
+    [clone-id]))
+
 (defn memory-recent [db clone-id limit]
   (db_query db
     "SELECT m.event_type, m.weight, m.detail, m.created_at, c.name as target_name

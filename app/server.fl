@@ -27,14 +27,14 @@
 
 (defn handle-clone-detail [req]
   (let [id    (server_req_param req "id")
-        clone (clone-get DB (* id 1))
+        clone (clone-get DB id)
         sns   (db_query DB
                 (str "SELECT action, points_earned, created_at FROM sns_logs WHERE clone_id=" id " ORDER BY id DESC LIMIT 20") [])
         bank  (db_query DB
                 (str "SELECT type, amount, created_at FROM bank_logs WHERE clone_id=" id " ORDER BY id DESC LIMIT 20") [])
         shop  (db_query DB
                 (str "SELECT place, item, amount, created_at FROM shop_logs WHERE clone_id=" id " ORDER BY id DESC LIMIT 20") [])
-        unread (msg-unread-count DB (* id 1))]
+        unread (msg-unread-count DB id)]
     (if (= clone nil)
       (server_status 404 {"error" "not_found"})
       (server_json {"clone" clone "unread" unread "sns" sns "bank" bank "shop" shop}))))
@@ -55,7 +55,7 @@
 
 (defn handle-bank [req]
   (let [id    (server_req_param req "id")
-        clone (clone-get DB (* id 1))
+        clone (clone-get DB id)
         logs  (db_query DB
                 (str "SELECT type, amount, created_at FROM bank_logs WHERE clone_id=" id " ORDER BY id DESC LIMIT 30") [])]
     (if (= clone nil)
@@ -74,7 +74,7 @@
 
 (defn handle-sent [req]
   (let [id   (server_req_param req "id")
-        msgs (msg-sent DB (* id 1) 30)]
+        msgs (msg-sent DB id 30)]
     (server_json {"sent" msgs})))
 
 (defn handle-feed-phone [req]
@@ -101,10 +101,35 @@
 
 (defn handle-memories [req]
   (let [id (server_req_param req "id")]
-    (server_json {"memories" (memory-recent DB (* id 1) 20)})))
+    (server_json {"memories" (memory-recent DB id 20)})))
 
 (defn handle-identity [req]
   (server_json {"identities" (identity-all DB)}))
+
+(defn handle-clone-detail-full [req]
+  (let [id    (server_req_param req "id")
+        clone (clone-get DB id)]
+    (if (= clone nil)
+      (server_status 404 {"error" "not_found"})
+      (let [needs-rows (db_query DB "SELECT * FROM clone_needs WHERE clone_id=?" [id])
+            fat-rows   (db_query DB "SELECT level FROM clone_fatigue WHERE clone_id=?" [id])
+            sns  (db_query DB (str "SELECT action, points_earned, created_at
+                                    FROM sns_logs WHERE clone_id=" id
+                                   " ORDER BY id DESC LIMIT 20") [])
+            bank (db_query DB (str "SELECT type, amount, created_at
+                                    FROM bank_logs WHERE clone_id=" id
+                                   " ORDER BY id DESC LIMIT 15") [])]
+        (server_json {
+          "clone"      clone
+          "needs"      (if (> (length needs-rows) 0) (nth needs-rows 0) nil)
+          "fatigue"    (if (> (length fat-rows) 0) (* 1.0 (get (nth fat-rows 0) "level")) 0.0)
+          "identity"   (identity-get DB id)
+          "affinities" (memory-affinities DB id)
+          "inbox"      (msg-inbox DB id nil 12)
+          "sent"       (msg-sent DB id 12)
+          "sns"        sns
+          "bank"       bank
+        })))))
 
 (defn handle-inbox-activity [req]
   (server_json {
@@ -143,6 +168,7 @@
 (server_get  "/relationships"   "handle-relationships")
 (server_get  "/memories/:id"    "handle-memories")
 (server_get  "/identity"        "handle-identity")
+(server_get  "/clone-detail/:id" "handle-clone-detail-full")
 (server_get  "/inbox-activity"  "handle-inbox-activity")
 (server_post "/tick"            "handle-tick")
 (server_get  "/health"          "handle-health")
