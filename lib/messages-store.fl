@@ -1,0 +1,113 @@
+;; messages-store.fl — 3채널 통신 시스템 (전화/SNS/이메일)
+
+(defn messages-ensure-tables [db]
+  (do
+    (db_create db "CREATE TABLE IF NOT EXISTS messages (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      from_id    INTEGER NOT NULL,
+      to_id      INTEGER,
+      channel    TEXT NOT NULL,
+      subject    TEXT,
+      body       TEXT NOT NULL,
+      read_flag  INTEGER NOT NULL DEFAULT 0,
+      replied    INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    )")
+    (db_create db "CREATE INDEX IF NOT EXISTS idx_msg_to ON messages(to_id, channel, created_at DESC)")
+    (db_create db "CREATE INDEX IF NOT EXISTS idx_msg_from ON messages(from_id, channel, created_at DESC)")))
+
+(defn msg-send [db from-id to-id channel subject body]
+  (db_insert db "messages" {
+    "from_id"    from-id
+    "to_id"      to-id
+    "channel"    channel
+    "subject"    subject
+    "body"       body
+    "read_flag"  0
+    "replied"    0
+    "created_at" (now_iso)
+  }))
+
+(defn msg-inbox [db clone-id channel limit]
+  (db_query db
+    (str "SELECT m.id, m.from_id, c.name as from_name, c.personality as from_persona,
+                 m.channel, m.subject, m.body, m.read_flag, m.replied, m.created_at
+          FROM messages m JOIN clones c ON m.from_id=c.id
+          WHERE m.to_id=" clone-id
+          (if (= channel nil) "" (str " AND m.channel='" channel "'"))
+          " ORDER BY m.id DESC LIMIT " limit)
+    []))
+
+(defn msg-sent [db clone-id limit]
+  (db_query db
+    (str "SELECT m.id, m.to_id, c.name as to_name, m.channel, m.subject, m.body, m.created_at
+          FROM messages m LEFT JOIN clones c ON m.to_id=c.id
+          WHERE m.from_id=" clone-id " ORDER BY m.id DESC LIMIT " limit)
+    []))
+
+(defn msg-mark-read [db clone-id]
+  (db_update db "messages"
+    {"read_flag" 1}
+    {"to_id" clone-id}))
+
+(defn msg-mark-replied [db msg-id]
+  (db_update db "messages"
+    {"replied" 1 "read_flag" 1}
+    {"id" msg-id}))
+
+(defn msg-mark-read-single [db msg-id]
+  (db_update db "messages"
+    {"read_flag" 1}
+    {"id" msg-id}))
+
+(defn msg-unread-count [db clone-id]
+  (let [rows (db_query db
+    (str "SELECT COUNT(*) as cnt FROM messages WHERE to_id=" clone-id " AND read_flag=0")
+    [])]
+    (get (nth rows 0) "cnt")))
+
+(defn msg-inbox-unread [db clone-id limit]
+  ;; 미읽음 메시지만 오래된 순으로 (tick마다 처리)
+  (db_query db
+    (str "SELECT m.id, m.from_id, c.name as from_name, c.personality as from_persona,
+                 m.channel, m.subject, m.body, m.read_flag, m.replied, m.created_at
+          FROM messages m JOIN clones c ON m.from_id=c.id
+          WHERE m.to_id=" clone-id " AND m.read_flag=0
+          ORDER BY m.id ASC LIMIT " limit)
+    []))
+
+(defn msg-recent-read [db limit]
+  ;; 최근에 읽힌 메시지 (받은 클론 기준)
+  (db_query db
+    (str "SELECT m.id, m.from_id, fc.name as from_name, fc.personality as from_persona,
+                 m.to_id, tc.name as to_name, tc.personality as to_persona,
+                 m.channel, m.body, m.replied, m.created_at
+          FROM messages m
+          JOIN clones fc ON m.from_id=fc.id
+          JOIN clones tc ON m.to_id=tc.id
+          WHERE m.read_flag=1 AND m.to_id IS NOT NULL
+          ORDER BY m.id DESC LIMIT " limit)
+    []))
+
+(defn msg-inbox-summary [db]
+  ;; 클론별 수신함 요약 (총수신 / 미읽음 / 답장)
+  (db_query db
+    "SELECT m.to_id as clone_id, c.name, c.personality,
+            COUNT(*) as total_received,
+            SUM(CASE WHEN m.read_flag=0 THEN 1 ELSE 0 END) as unread,
+            SUM(CASE WHEN m.replied=1 THEN 1 ELSE 0 END) as replied_cnt
+     FROM messages m JOIN clones c ON m.to_id=c.id
+     WHERE m.to_id IS NOT NULL
+     GROUP BY m.to_id, c.name, c.personality ORDER BY c.id"
+    []))
+
+(defn msg-feed-channel [db channel limit]
+  (db_query db
+    (str "SELECT m.id, m.from_id, fc.name as from_name, fc.personality as from_persona,
+                 m.to_id, tc.name as to_name,
+                 m.channel, m.subject, m.body, m.created_at
+          FROM messages m
+          JOIN clones fc ON m.from_id=fc.id
+          LEFT JOIN clones tc ON m.to_id=tc.id
+          WHERE m.channel='" channel "' ORDER BY m.id DESC LIMIT " limit)
+    []))

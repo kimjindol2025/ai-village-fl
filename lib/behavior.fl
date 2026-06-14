@@ -1,0 +1,64 @@
+;; behavior.fl — 성격별 행동 확률 + 결정 로직
+
+(defn behavior-config [personality]
+  (cond
+    (= personality "GUARDIAN")     {"sns-prob" 30  "point-mult" 1 "save-prob" 80 "spend-prob" 5}
+    (= personality "LEADER")       {"sns-prob" 90  "point-mult" 3 "save-prob" 40 "spend-prob" 50}
+    (= personality "ANALYZER")     {"sns-prob" 50  "point-mult" 2 "save-prob" 60 "spend-prob" 25}
+    (= personality "RESEARCHER")   {"sns-prob" 20  "point-mult" 1 "save-prob" 70 "spend-prob" 5}
+    (= personality "EXPLORER")     {"sns-prob" 70  "point-mult" 2 "save-prob" 30 "spend-prob" 40}
+    (= personality "CREATOR")      {"sns-prob" 80  "point-mult" 2 "save-prob" 20 "spend-prob" 45}
+    (= personality "COMMUNICATOR") {"sns-prob" 95  "point-mult" 5 "save-prob" 10 "spend-prob" 60}
+    (= personality "INTEGRATOR")   {"sns-prob" 60  "point-mult" 2 "save-prob" 50 "spend-prob" 30}
+    {"sns-prob" 50 "point-mult" 1 "save-prob" 50 "spend-prob" 20}))
+
+(defn prob-hit? [prob]
+  (< (rand-int 100) (* prob 1)))
+
+(defn pick-sns-action [personality]
+  (let [r (rand-int 100)]
+    (cond
+      (= personality "COMMUNICATOR") (cond (< r 20) "share" (< r 50) "comment" "like")
+      (= personality "CREATOR")      (cond (< r 30) "share" (< r 60) "comment" "like")
+      (= personality "LEADER")       (cond (< r 40) "share" (< r 70) "comment" "like")
+      (cond (< r 20) "share" (< r 40) "comment" "like"))))
+
+(defn action-points [action mult]
+  (let [base (cond
+    (= action "share")   30
+    (= action "comment") 20
+    10)]
+    (* base (* mult 1))))
+
+(defn pick-place [personality]
+  (let [r (rand-int 100)]
+    (cond
+      (= personality "EXPLORER")  (if (< r 70) "park" "store")
+      (= personality "CREATOR")   (if (< r 70) "store" "park")
+      (= personality "LEADER")    (if (< r 50) "store" "park")
+      (if (< r 50) "store" "park"))))
+
+(defn spend-amount [balance personality]
+  (let [r     (rand-int 100)
+        ratio (cond
+          (= personality "COMMUNICATOR") (if (< r 50) 0.3 0.15)
+          (= personality "LEADER")       (if (< r 50) 0.25 0.1)
+          (= personality "EXPLORER")     (if (< r 50) 0.2 0.1)
+          0.1)
+        raw (* balance ratio)
+        amt (if (< raw 100.0) 100.0 raw)]
+    amt))
+
+(defn pick-item [place personality]
+  (cond
+    (= place "park") (cond
+      (= personality "EXPLORER")  "어드벤처 입장권"
+      (= personality "CREATOR")   "문화공연 관람"
+      (= personality "LEADER")    "VIP 패키지"
+      "일반 입장권")
+    (cond
+      (= personality "CREATOR")    "예술 도구"
+      (= personality "ANALYZER")   "기술 서적"
+      (= personality "RESEARCHER") "연구 장비"
+      (= personality "COMMUNICATOR") "커피 세트"
+      "생활용품")))

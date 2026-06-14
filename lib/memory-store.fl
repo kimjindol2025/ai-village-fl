@@ -1,0 +1,77 @@
+;; memory-store.fl — 클론 기억 시스템
+;; 모든 상호작용을 이벤트로 기록 → 호감도는 기억의 합산
+
+(defn memory-ensure-tables [db]
+  (do
+    (db_create db "CREATE TABLE IF NOT EXISTS clone_memories (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      clone_id   INTEGER NOT NULL,
+      target_id  INTEGER NOT NULL,
+      event_type TEXT NOT NULL,
+      weight     INTEGER NOT NULL,
+      detail     TEXT,
+      created_at TEXT NOT NULL
+    )")
+    (db_create db "CREATE INDEX IF NOT EXISTS idx_mem_clone_target
+      ON clone_memories(clone_id, target_id)")))
+
+(defn memory-add [db clone-id target-id event-type weight detail]
+  (db_insert db "clone_memories" {
+    "clone_id"   clone-id
+    "target_id"  target-id
+    "event_type" event-type
+    "weight"     weight
+    "detail"     detail
+    "created_at" (now_iso)
+  }))
+
+(defn memory-affinity [db clone-id target-id]
+  ;; 특정 대상에 대한 누적 호감도
+  (let [rows (db_query db
+    "SELECT COALESCE(SUM(weight), 0) as total
+     FROM clone_memories WHERE clone_id=? AND target_id=?"
+    [clone-id target-id])]
+    (* 1 (get (nth rows 0) "total"))))
+
+(defn memory-best-target-id [db clone-id]
+  ;; 가장 호감도 높은 상대 ID (없으면 nil)
+  (let [rows (db_query db
+    "SELECT target_id, SUM(weight) as total
+     FROM clone_memories WHERE clone_id=?
+     GROUP BY target_id ORDER BY total DESC LIMIT 1"
+    [clone-id])]
+    (if (> (length rows) 0) (get (nth rows 0) "target_id") nil)))
+
+(defn memory-unknown-target-id [db clone-id clones]
+  ;; 아직 기억이 없는 낯선 상대 (호기심 대상)
+  (let [unknown (filter (fn [c]
+    (let [cid2 (get c "id")
+          rows (db_query db
+            "SELECT COUNT(*) as cnt FROM clone_memories WHERE clone_id=? AND target_id=?"
+            [clone-id cid2])]
+      (and (not (= cid2 clone-id))
+           (= 0 (* 1 (get (nth rows 0) "cnt"))))))
+    clones)]
+    (if (> (length unknown) 0)
+      (get (nth unknown (rand-int (length unknown))) "id")
+      nil)))
+
+(defn memory-recent [db clone-id limit]
+  (db_query db
+    "SELECT m.event_type, m.weight, m.detail, m.created_at, c.name as target_name
+     FROM clone_memories m JOIN clones c ON m.target_id=c.id
+     WHERE m.clone_id=? ORDER BY m.id DESC LIMIT ?"
+    [clone-id limit]))
+
+(defn memory-relationships-all [db]
+  ;; 전체 호감도 행렬
+  (db_query db
+    "SELECT c1.name as from_name, c1.id as from_id,
+            c2.name as to_name, c2.id as to_id,
+            SUM(m.weight) as affinity
+     FROM clone_memories m
+     JOIN clones c1 ON m.clone_id=c1.id
+     JOIN clones c2 ON m.target_id=c2.id
+     GROUP BY m.clone_id, m.target_id
+     ORDER BY affinity DESC"
+    []))

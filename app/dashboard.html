@@ -1,0 +1,530 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Village — 대시보드</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --bg: #0f1117;
+    --card: #1a1d27;
+    --border: #2a2d3a;
+    --text: #e2e8f0;
+    --muted: #64748b;
+    --phone: #f59e0b;
+    --sns: #8b5cf6;
+    --email: #3b82f6;
+    --green: #10b981;
+    --red: #ef4444;
+  }
+  body { background: var(--bg); color: var(--text); font-family: 'Segoe UI', system-ui, sans-serif; font-size: 14px; }
+
+  /* 헤더 */
+  header {
+    display: flex; align-items: center; gap: 16px;
+    padding: 12px 20px; background: var(--card); border-bottom: 1px solid var(--border);
+    position: sticky; top: 0; z-index: 100;
+  }
+  header h1 { font-size: 16px; font-weight: 700; }
+  .badge { background: var(--green); color: #000; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
+  .badge.err { background: var(--red); color: #fff; }
+  .tick-btn {
+    margin-left: auto; background: #6366f1; color: #fff; border: none;
+    padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 600;
+  }
+  .tick-btn:hover { background: #7c7fff; }
+  .tick-btn:active { transform: scale(0.97); }
+  .status-bar { font-size: 12px; color: var(--muted); margin-left: auto; }
+  #tick-result { font-size: 12px; color: var(--green); margin-left: 8px; }
+
+  /* 레이아웃 */
+  .layout { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding: 16px; }
+  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+
+  /* 섹션 */
+  .section { background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+  .section-title {
+    font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em;
+    color: var(--muted); padding: 12px 16px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; gap: 8px;
+  }
+  .section-title .cnt { background: var(--border); color: var(--text); font-size: 11px; padding: 1px 6px; border-radius: 999px; font-weight: 600; }
+  .section-body { padding: 12px 16px; max-height: 340px; overflow-y: auto; }
+  .section-body::-webkit-scrollbar { width: 4px; }
+  .section-body::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+
+  /* 클론 카드 */
+  .clone-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .clone-card {
+    background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px 12px; transition: border-color 0.2s;
+  }
+  .clone-card:hover { border-color: #6366f1; }
+  .clone-top { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .persona-badge {
+    font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 4px;
+    white-space: nowrap;
+  }
+  .clone-name { font-weight: 600; font-size: 13px; }
+  .clone-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; font-size: 12px; }
+  .stat-label { color: var(--muted); }
+  .stat-val { font-weight: 600; text-align: right; }
+  .points-bar { height: 3px; background: var(--border); border-radius: 2px; margin-top: 8px; }
+  .points-fill { height: 100%; border-radius: 2px; background: linear-gradient(90deg, #6366f1, #8b5cf6); }
+
+  /* 퍼소나 색상 */
+  .p-GUARDIAN     { background: #064e3b; color: #6ee7b7; }
+  .p-LEADER       { background: #7c2d12; color: #fb923c; }
+  .p-ANALYZER     { background: #1e3a5f; color: #7dd3fc; }
+  .p-RESEARCHER   { background: #312e81; color: #a5b4fc; }
+  .p-EXPLORER     { background: #365314; color: #bef264; }
+  .p-CREATOR      { background: #4c1d95; color: #d8b4fe; }
+  .p-COMMUNICATOR { background: #831843; color: #f9a8d4; }
+  .p-INTEGRATOR   { background: #0c4a6e; color: #7dd3fc; }
+
+  /* 메시지 피드 */
+  .msg-list { display: flex; flex-direction: column; gap: 8px; }
+  .msg-item {
+    background: var(--bg); border-radius: 8px; padding: 9px 11px;
+    border-left: 3px solid var(--border); font-size: 13px;
+  }
+  .msg-item.phone { border-color: var(--phone); }
+  .msg-item.sns   { border-color: var(--sns); }
+  .msg-item.email { border-color: var(--email); }
+  .msg-header { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+  .ch-badge { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 4px; }
+  .ch-phone { background: #78350f; color: var(--phone); }
+  .ch-sns   { background: #2e1065; color: #c4b5fd; }
+  .ch-email { background: #1e3a5f; color: #93c5fd; }
+  .msg-from { font-weight: 600; }
+  .msg-to   { color: var(--muted); }
+  .msg-body { color: #cbd5e1; font-size: 12px; line-height: 1.5; }
+  .msg-time { font-size: 11px; color: var(--muted); margin-left: auto; }
+
+  /* 리더보드 */
+  .lb-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .lb-row:last-child { border-bottom: none; }
+  .lb-rank { font-size: 12px; font-weight: 700; color: var(--muted); width: 20px; text-align: center; }
+  .lb-rank.gold { color: #fbbf24; }
+  .lb-rank.silver { color: #94a3b8; }
+  .lb-rank.bronze { color: #b45309; }
+  .lb-name { flex: 1; font-weight: 600; }
+  .lb-pts { font-size: 13px; font-weight: 700; color: #a5b4fc; }
+  .lb-bal { font-size: 12px; color: var(--muted); }
+
+  /* 통신 요약 */
+  .comms-bars { display: flex; flex-direction: column; gap: 10px; }
+  .comm-row { display: flex; align-items: center; gap: 10px; }
+  .comm-label { width: 70px; font-size: 13px; font-weight: 600; }
+  .comm-bar-wrap { flex: 1; height: 8px; background: var(--border); border-radius: 4px; overflow: hidden; }
+  .comm-bar { height: 100%; border-radius: 4px; }
+  .comm-cnt { font-size: 12px; color: var(--muted); width: 40px; text-align: right; }
+  .bar-phone { background: var(--phone); }
+  .bar-sns   { background: var(--sns); }
+  .bar-email { background: var(--email); }
+
+  /* 로그 */
+  .log-list { font-family: monospace; font-size: 12px; display: flex; flex-direction: column; gap: 3px; }
+  .log-line { padding: 2px 0; color: #94a3b8; }
+  .log-line .ts { color: #475569; margin-right: 6px; }
+  .log-line .act-sns   { color: #c084fc; }
+  .log-line .act-shop  { color: #86efac; }
+  .log-line .act-phone { color: var(--phone); }
+  .log-line .act-email { color: #93c5fd; }
+  .log-line .act-reply { color: #6ee7b7; }
+
+  /* 피로도 바 */
+  .fatigue-row { display: flex; align-items: center; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--border); }
+  .fatigue-row:last-child { border-bottom: none; }
+  .fatigue-name { width: 90px; font-size: 12px; font-weight: 600; }
+  .fatigue-bar-wrap { flex: 1; height: 10px; background: var(--border); border-radius: 5px; overflow: hidden; }
+  .fatigue-fill { height: 100%; border-radius: 5px; transition: width 0.5s; }
+  .fat-low  { background: #22c55e; }
+  .fat-mid  { background: #f59e0b; }
+  .fat-high { background: #ef4444; }
+  .fatigue-pct { width: 38px; text-align: right; font-size: 12px; font-weight: 700; }
+  .fatigue-status { font-size: 11px; width: 40px; }
+
+  /* 수신함 요약 */
+  .inbox-summary-wrap { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 14px; }
+  .inbox-chip {
+    background: var(--bg); border: 1px solid var(--border); border-radius: 7px;
+    padding: 6px 10px; font-size: 11px; display: flex; align-items: center; gap: 6px;
+  }
+  .inbox-chip .unread-badge { background: #ef4444; color: #fff; font-weight: 700; padding: 1px 5px; border-radius: 999px; font-size: 10px; }
+  .inbox-chip .replied-cnt  { color: #22c55e; font-size: 10px; }
+  .inbox-chip .total-cnt    { color: var(--muted); font-size: 10px; }
+
+  /* 읽기 이벤트 */
+  .read-item {
+    background: var(--bg); border-radius: 8px; padding: 8px 12px;
+    border-left: 3px solid #6366f1; margin-bottom: 6px; font-size: 12px;
+  }
+  .read-header { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+  .read-to   { font-weight: 700; }
+  .read-from { color: var(--muted); }
+  .read-replied   { color: #22c55e; font-size: 10px; font-weight: 700; }
+  .read-skipped   { color: #64748b; font-size: 10px; }
+  .read-body { color: #94a3b8; font-size: 11px; line-height: 1.5; }
+
+  /* 존재성 패널 */
+  .identity-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+  .identity-card {
+    background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
+    padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;
+    transition: border-color 0.2s;
+  }
+  .identity-card:hover { border-color: #6366f1; }
+  .identity-top { display: flex; align-items: center; gap: 8px; }
+  .identity-name { font-weight: 700; font-size: 14px; }
+  .identity-intro {
+    font-size: 13px; color: #c7d2fe; font-style: italic;
+    border-left: 3px solid #6366f1; padding-left: 10px; line-height: 1.55;
+  }
+  .identity-rows { display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
+  .identity-row { display: flex; gap: 8px; }
+  .id-label { color: var(--muted); width: 44px; flex-shrink: 0; }
+  .id-val { color: var(--text); }
+  .id-val.values  { color: #86efac; }
+  .id-val.fear    { color: #fca5a5; }
+  .id-val.purpose { color: #7dd3fc; }
+
+  /* 전체 피드 */
+  .full-feed { grid-column: 1 / -1; }
+
+  /* 자동갱신 표시 */
+  #refresh-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); display: inline-block; margin-left: 6px; }
+  #refresh-dot.spin { animation: blink 0.5s; }
+  @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0.2} }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>🏘 AI Village</h1>
+  <span id="health-badge" class="badge">●  연결 중</span>
+  <span id="tick-result"></span>
+  <span class="status-bar">자동갱신 5초 <span id="refresh-dot"></span></span>
+  <button class="tick-btn" onclick="manualTick()">⚡ 틱 실행</button>
+</header>
+
+<div class="layout">
+
+  <!-- 클론 현황 -->
+  <div class="section">
+    <div class="section-title">👥 클론 현황 <span class="cnt" id="clone-cnt">0</span></div>
+    <div class="section-body">
+      <div class="clone-grid" id="clone-grid"></div>
+    </div>
+  </div>
+
+  <!-- 리더보드 -->
+  <div class="section">
+    <div class="section-title">🏆 포인트 순위</div>
+    <div class="section-body">
+      <div id="leaderboard"></div>
+    </div>
+  </div>
+
+  <!-- 통신 요약 -->
+  <div class="section">
+    <div class="section-title">📡 채널 통계</div>
+    <div class="section-body">
+      <div class="comms-bars" id="comms-summary"></div>
+    </div>
+  </div>
+
+  <!-- 피로도 -->
+  <div class="section">
+    <div class="section-title">😴 피로도 (10분/5회→+40%, 10회→+60%)</div>
+    <div class="section-body">
+      <div id="fatigue-panel"></div>
+    </div>
+  </div>
+
+  <!-- 활동 로그 -->
+  <div class="section">
+    <div class="section-title">📋 SNS 활동 로그</div>
+    <div class="section-body">
+      <div class="log-list" id="sns-log"></div>
+    </div>
+  </div>
+
+  <!-- 수신함 확인 -->
+  <div class="section full-feed">
+    <div class="section-title">📬 수신함 확인 — 클론이 읽은 메시지</div>
+    <div class="section-body" style="max-height: 420px;">
+      <div class="inbox-summary-wrap" id="inbox-summary"></div>
+      <div id="inbox-activity"></div>
+    </div>
+  </div>
+
+  <!-- 존재성 -->
+  <div class="section full-feed">
+    <div class="section-title">🧬 클론 존재성 — 너는 누구다</div>
+    <div class="section-body" style="max-height: 460px;">
+      <div class="identity-grid" id="identity-grid"></div>
+    </div>
+  </div>
+
+  <!-- 메시지 피드 전체 -->
+  <div class="section full-feed">
+    <div class="section-title">💬 메시지 피드 (전화 · SNS · 이메일) <span class="cnt" id="feed-cnt">0</span></div>
+    <div class="section-body" style="max-height: 420px;">
+      <div class="msg-list" id="msg-feed"></div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+const API = '';  // same origin
+
+function timeAgo(isoStr) {
+  const d = new Date(isoStr);
+  const diff = Math.floor((Date.now() - d) / 1000);
+  if (diff < 60) return diff + '초 전';
+  if (diff < 3600) return Math.floor(diff/60) + '분 전';
+  if (diff < 86400) return Math.floor(diff/3600) + '시간 전';
+  return d.toLocaleTimeString('ko-KR', {hour:'2-digit', minute:'2-digit'});
+}
+function fmtNum(n) { return Number(n).toLocaleString('ko-KR'); }
+
+const PERSONA_SHORT = {
+  GUARDIAN:'가디언', LEADER:'리더', ANALYZER:'분석가',
+  RESEARCHER:'연구자', EXPLORER:'탐험가', CREATOR:'창작자',
+  COMMUNICATOR:'소통자', INTEGRATOR:'통합자'
+};
+
+// ── 클론 카드 ─────────────────────────────────────────
+async function loadClones() {
+  const r = await fetch(API + '/status').then(r=>r.json());
+  const clones = r.clones || [];
+  document.getElementById('clone-cnt').textContent = clones.length;
+  const maxPts = Math.max(...clones.map(c=>c.points||0), 1);
+  document.getElementById('clone-grid').innerHTML = clones.map(c => {
+    const pct = Math.round((c.points / maxPts) * 100);
+    return `<div class="clone-card">
+      <div class="clone-top">
+        <span class="persona-badge p-${c.personality}">${PERSONA_SHORT[c.personality]||c.personality}</span>
+        <span class="clone-name">${c.name}</span>
+      </div>
+      <div class="clone-stats">
+        <span class="stat-label">포인트</span><span class="stat-val">${fmtNum(c.points)}</span>
+        <span class="stat-label">잔고</span><span class="stat-val">${fmtNum(Math.floor(c.balance))}원</span>
+      </div>
+      <div class="points-bar"><div class="points-fill" style="width:${pct}%"></div></div>
+    </div>`;
+  }).join('');
+}
+
+// ── 리더보드 ──────────────────────────────────────────
+async function loadLeaderboard() {
+  const r = await fetch(API + '/leaderboard').then(r=>r.json());
+  const ranks = r.ranking || [];
+  const medals = ['gold','silver','bronze'];
+  document.getElementById('leaderboard').innerHTML = ranks.map((c,i) => `
+    <div class="lb-row">
+      <span class="lb-rank ${medals[i]||''}">${i+1}</span>
+      <span class="persona-badge p-${c.personality}" style="font-size:10px">${PERSONA_SHORT[c.personality]||c.personality}</span>
+      <span class="lb-name">${c.name}</span>
+      <span class="lb-bal">${fmtNum(Math.floor(c.balance))}원</span>
+      <span class="lb-pts">${fmtNum(c.points)}pt</span>
+    </div>`).join('');
+}
+
+// ── 피로도 ───────────────────────────────────────────
+async function loadFatigue() {
+  const r = await fetch(API + '/needs').then(r=>r.json());
+  const fatigue = r.fatigue || [];
+  const needs   = r.needs   || [];
+  const needsMap = {};
+  needs.forEach(n => { needsMap[n.clone_id] = n; });
+
+  document.getElementById('fatigue-panel').innerHTML = fatigue.map(f => {
+    const lv  = Math.round(f.level || 0);
+    const n   = needsMap[f.clone_id] || {};
+    const rst = Math.round(n.rest || 0);
+    const cls = lv >= 80 ? 'fat-high' : lv >= 50 ? 'fat-mid' : 'fat-low';
+    const status = lv >= 95 ? '💀 탈진' : rst >= 70 ? '😴 휴식욕구' : lv >= 80 ? '😵 번아웃' : lv >= 50 ? '😫 피곤' : '✅ 활발';
+    return `<div class="fatigue-row">
+      <span class="fatigue-name">${f.name||'?'}</span>
+      <div class="fatigue-bar-wrap">
+        <div class="fatigue-fill ${cls}" style="width:${lv}%"></div>
+      </div>
+      <span class="fatigue-pct" style="color:${lv>=80?'#ef4444':lv>=50?'#f59e0b':'#22c55e'}">${lv}%</span>
+      <span class="fatigue-status">${status}</span>
+      <span style="font-size:10px;color:#8b5cf6;width:52px">😴${rst}%</span>
+    </div>`;
+  }).join('');
+}
+
+// ── 채널 통계 ─────────────────────────────────────────
+async function loadComms() {
+  const r = await fetch(API + '/comms').then(r=>r.json());
+  const summary = r.summary || [];
+  const total = summary.reduce((a,s)=>a+(s.cnt||0), 0) || 1;
+  const colorMap = {phone:'bar-phone', sns:'bar-sns', email:'bar-email'};
+  const labelMap = {phone:'📞 전화', sns:'📢 SNS', email:'📧 이메일'};
+  document.getElementById('comms-summary').innerHTML = summary.map(s => {
+    const pct = Math.round((s.cnt/total)*100);
+    return `<div class="comm-row">
+      <span class="comm-label">${labelMap[s.channel]||s.channel}</span>
+      <div class="comm-bar-wrap"><div class="comm-bar ${colorMap[s.channel]||''}" style="width:${pct}%"></div></div>
+      <span class="comm-cnt">${fmtNum(s.cnt)}</span>
+    </div>`;
+  }).join('');
+}
+
+// ── SNS 활동 로그 ─────────────────────────────────────
+async function loadSnsLog() {
+  const r = await fetch(API + '/feed').then(r=>r.json());
+  const feed = (r.sns || []).slice(0, 25);
+  const actLabel = {like:'좋아요', comment:'댓글', share:'공유'};
+  document.getElementById('sns-log').innerHTML = feed.map(s => {
+    const cls = s.action === 'like' ? 'act-sns' : s.action === 'share' ? 'act-reply' : 'act-sns';
+    return `<div class="log-line">
+      <span class="ts">${timeAgo(s.created_at)}</span>
+      <span class="p-${s.personality}" style="font-size:10px;padding:1px 5px;border-radius:3px;font-weight:700">${PERSONA_SHORT[s.personality]||''}</span>
+      <span style="margin-left:5px">${s.name}</span>
+      <span class="${cls}" style="margin-left:5px">• ${actLabel[s.action]||s.action} +${s.points_earned}pt</span>
+    </div>`;
+  }).join('');
+}
+
+// ── 메시지 피드 ──────────────────────────────────────
+async function loadMsgFeed() {
+  const [phone, sns, email] = await Promise.all([
+    fetch(API + '/feed/phone').then(r=>r.json()),
+    fetch(API + '/feed/sns').then(r=>r.json()),
+    fetch(API + '/feed/email').then(r=>r.json()),
+  ]);
+  const all = [
+    ...(phone.calls||[]).map(m=>({...m, channel:'phone'})),
+    ...(sns.posts||[]).map(m=>({...m, channel:'sns'})),
+    ...(email.emails||[]).map(m=>({...m, channel:'email'})),
+  ].sort((a,b)=>new Date(b.created_at)-new Date(a.created_at)).slice(0,50);
+
+  document.getElementById('feed-cnt').textContent = all.length;
+  const chLabel = {phone:'📞 전화', sns:'📢 SNS', email:'📧 이메일'};
+  document.getElementById('msg-feed').innerHTML = all.map(m => {
+    const body = (m.body||'').replace(/\n/g,' ').slice(0, 120);
+    const toStr = m.to_name ? ` → <span class="msg-to">${m.to_name}</span>` : ' → <span class="msg-to">전체</span>';
+    return `<div class="msg-item ${m.channel}">
+      <div class="msg-header">
+        <span class="ch-badge ch-${m.channel}">${chLabel[m.channel]||m.channel}</span>
+        <span class="msg-from">${m.from_name||'?'}</span>${toStr}
+        <span class="msg-time">${timeAgo(m.created_at)}</span>
+      </div>
+      <div class="msg-body">${body}</div>
+    </div>`;
+  }).join('');
+}
+
+// ── 수신함 확인 ──────────────────────────────────────
+async function loadInboxActivity() {
+  const r = await fetch(API + '/inbox-activity').then(r=>r.json());
+  const summary = r.summary || [];
+  const reads   = r.recent_read || [];
+  const chLabel = {phone:'📞 전화', sns:'📢 SNS', email:'📧 이메일'};
+
+  document.getElementById('inbox-summary').innerHTML = summary.map(s => {
+    const unread = s.unread || 0;
+    return `<div class="inbox-chip">
+      <span class="persona-badge p-${s.personality}" style="font-size:9px;padding:1px 5px">${PERSONA_SHORT[s.personality]||''}</span>
+      <span style="font-weight:600">${s.name}</span>
+      ${unread > 0 ? `<span class="unread-badge">미읽음 ${unread}</span>` : ''}
+      <span class="replied-cnt">답장 ${s.replied_cnt||0}</span>
+      <span class="total-cnt">/ 총 ${s.total_received}</span>
+    </div>`;
+  }).join('');
+
+  document.getElementById('inbox-activity').innerHTML = reads.map(m => {
+    const replied = m.replied ? '<span class="read-replied">✓ 답장함</span>' : '<span class="read-skipped">읽고 넘김</span>';
+    const body = (m.body||'').replace(/\n/g,' ').slice(0,100);
+    return `<div class="read-item">
+      <div class="read-header">
+        <span class="ch-badge ch-${m.channel}">${chLabel[m.channel]||m.channel}</span>
+        <span class="read-to">${m.to_name||'?'}</span>
+        <span class="read-from">← ${m.from_name||'?'}</span>
+        ${replied}
+        <span class="msg-time">${timeAgo(m.created_at)}</span>
+      </div>
+      <div class="read-body">${body}</div>
+    </div>`;
+  }).join('');
+}
+
+// ── 존재성 ───────────────────────────────────────────
+async function loadIdentity() {
+  const r = await fetch(API + '/identity').then(r=>r.json());
+  const list = r.identities || [];
+  document.getElementById('identity-grid').innerHTML = list.map(i => `
+    <div class="identity-card">
+      <div class="identity-top">
+        <span class="persona-badge p-${i.personality}">${PERSONA_SHORT[i.personality]||i.personality}</span>
+        <span class="identity-name">${i.name}</span>
+      </div>
+      <div class="identity-intro">"${i.self_intro}"</div>
+      <div class="identity-rows">
+        <div class="identity-row"><span class="id-label">가치관</span><span class="id-val values">${i.clone_values}</span></div>
+        <div class="identity-row"><span class="id-label">두려움</span><span class="id-val fear">${i.fear}</span></div>
+        <div class="identity-row"><span class="id-label">목적</span><span class="id-val purpose">${i.purpose}</span></div>
+      </div>
+    </div>`).join('');
+}
+
+// ── 헬스체크 ─────────────────────────────────────────
+async function checkHealth() {
+  try {
+    const r = await fetch(API + '/health').then(r=>r.json());
+    document.getElementById('health-badge').textContent = '● 운영 중';
+    document.getElementById('health-badge').className = 'badge';
+  } catch(e) {
+    document.getElementById('health-badge').textContent = '● 연결 끊김';
+    document.getElementById('health-badge').className = 'badge err';
+  }
+}
+
+// ── 수동 틱 ──────────────────────────────────────────
+async function manualTick() {
+  const btn = document.querySelector('.tick-btn');
+  btn.textContent = '⏳ 실행 중...';
+  btn.disabled = true;
+  try {
+    await fetch(API + '/tick', {method:'POST'});
+    document.getElementById('tick-result').textContent = '✓ 틱 완료';
+    setTimeout(()=>document.getElementById('tick-result').textContent='', 3000);
+    await refreshAll();
+  } catch(e) {
+    document.getElementById('tick-result').textContent = '오류 발생';
+  }
+  btn.textContent = '⚡ 틱 실행';
+  btn.disabled = false;
+}
+
+// ── 전체 갱신 ────────────────────────────────────────
+async function refreshAll() {
+  const dot = document.getElementById('refresh-dot');
+  dot.classList.add('spin');
+  await Promise.allSettled([
+    checkHealth(),
+    loadClones(),
+    loadLeaderboard(),
+    loadComms(),
+    loadFatigue(),
+    loadIdentity(),
+    loadInboxActivity(),
+    loadSnsLog(),
+    loadMsgFeed(),
+  ]);
+  dot.classList.remove('spin');
+}
+
+// 초기 로드 + 5초 자동갱신
+refreshAll();
+setInterval(refreshAll, 5000);
+</script>
+</body>
+</html>

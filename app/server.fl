@@ -1,0 +1,156 @@
+;; server.fl — ai-village-fl HTTP API + 자동 틱
+
+(load "scheduler.fl")
+
+(define DB "/home/kim/바탕화면/kim/ai-village-fl/data/village.db")
+
+;; 테이블 초기화
+(clones-ensure-tables DB)
+(messages-ensure-tables DB)
+(memory-ensure-tables DB)
+(needs-ensure-tables DB)
+(fatigue-ensure-table DB)
+(identity-ensure-table DB)
+(clones-seed DB)
+(identity-seed DB)
+;; 욕구 + 피로도 초기화
+(map (fn [c]
+  (do
+    (needs-init DB (get c "id"))
+    (fatigue-init DB (get c "id"))))
+  (clones-list DB))
+
+;; ── 클론 핸들러 ──────────────────────────────────────
+
+(defn handle-status [req]
+  (server_json {"clones" (clones-list DB)}))
+
+(defn handle-clone-detail [req]
+  (let [id    (server_req_param req "id")
+        clone (clone-get DB (* id 1))
+        sns   (db_query DB
+                (str "SELECT action, points_earned, created_at FROM sns_logs WHERE clone_id=" id " ORDER BY id DESC LIMIT 20") [])
+        bank  (db_query DB
+                (str "SELECT type, amount, created_at FROM bank_logs WHERE clone_id=" id " ORDER BY id DESC LIMIT 20") [])
+        shop  (db_query DB
+                (str "SELECT place, item, amount, created_at FROM shop_logs WHERE clone_id=" id " ORDER BY id DESC LIMIT 20") [])
+        unread (msg-unread-count DB (* id 1))]
+    (if (= clone nil)
+      (server_status 404 {"error" "not_found"})
+      (server_json {"clone" clone "unread" unread "sns" sns "bank" bank "shop" shop}))))
+
+(defn handle-leaderboard [req]
+  (server_json {"ranking" (clones-leaderboard DB)}))
+
+(defn handle-feed [req]
+  (let [sns  (db_query DB
+                "SELECT s.clone_id, c.name, c.personality, s.action, s.points_earned, s.created_at
+                 FROM sns_logs s JOIN clones c ON s.clone_id=c.id
+                 ORDER BY s.id DESC LIMIT 30" [])
+        shop (db_query DB
+                "SELECT s.clone_id, c.name, s.place, s.item, s.amount, s.created_at
+                 FROM shop_logs s JOIN clones c ON s.clone_id=c.id
+                 ORDER BY s.id DESC LIMIT 20" [])]
+    (server_json {"sns" sns "shop" shop})))
+
+(defn handle-bank [req]
+  (let [id    (server_req_param req "id")
+        clone (clone-get DB (* id 1))
+        logs  (db_query DB
+                (str "SELECT type, amount, created_at FROM bank_logs WHERE clone_id=" id " ORDER BY id DESC LIMIT 30") [])]
+    (if (= clone nil)
+      (server_status 404 {"error" "not_found"})
+      (server_json {"balance" (get clone "balance") "points" (get clone "points") "logs" logs}))))
+
+;; ── 메시지 핸들러 ────────────────────────────────────
+
+(defn handle-inbox [req]
+  (let [id      (server_req_param req "id")
+        channel (server_req_query req "channel")
+        ch      (if (= channel "") nil channel)
+        msgs    (msg-inbox DB id ch 30)
+        unread  (msg-unread-count DB id)]
+    (server_json {"messages" msgs "unread" unread})))
+
+(defn handle-sent [req]
+  (let [id   (server_req_param req "id")
+        msgs (msg-sent DB (* id 1) 30)]
+    (server_json {"sent" msgs})))
+
+(defn handle-feed-phone [req]
+  (server_json {"calls" (msg-feed-channel DB "phone" 30)}))
+
+(defn handle-feed-sns [req]
+  (server_json {"posts" (msg-feed-channel DB "sns" 50)}))
+
+(defn handle-feed-email [req]
+  (server_json {"emails" (msg-feed-channel DB "email" 30)}))
+
+(defn handle-comms-summary [req]
+  (let [totals (db_query DB
+    "SELECT channel, COUNT(*) as cnt FROM messages GROUP BY channel ORDER BY cnt DESC" [])]
+    (server_json {"summary" totals})))
+
+;; ── 기억+욕구 핸들러 ─────────────────────────────────
+
+(defn handle-needs [req]
+  (server_json {"needs" (needs-all DB) "fatigue" (fatigue-all DB)}))
+
+(defn handle-relationships [req]
+  (server_json {"relationships" (memory-relationships-all DB)}))
+
+(defn handle-memories [req]
+  (let [id (server_req_param req "id")]
+    (server_json {"memories" (memory-recent DB (* id 1) 20)})))
+
+(defn handle-identity [req]
+  (server_json {"identities" (identity-all DB)}))
+
+(defn handle-inbox-activity [req]
+  (server_json {
+    "recent_read" (msg-recent-read DB 40)
+    "summary"     (msg-inbox-summary DB)
+  }))
+
+;; ── 기타 핸들러 ──────────────────────────────────────
+
+(defn handle-dashboard [req]
+  (server_html (file_read "/home/kim/바탕화면/kim/ai-village-fl/app/dashboard.html")))
+
+(defn handle-tick [req]
+  (do
+    (village-tick DB)
+    (server_json {"status" "ok" "ts" (now_iso)})))
+
+(defn handle-health [req]
+  (server_json {"status" "ok" "db" DB "ts" (now_ms)}))
+
+;; ── 라우팅 ───────────────────────────────────────────
+
+(server_get  "/"                "handle-dashboard")
+(server_get  "/status"          "handle-status")
+(server_get  "/clone/:id"       "handle-clone-detail")
+(server_get  "/leaderboard"     "handle-leaderboard")
+(server_get  "/feed"            "handle-feed")
+(server_get  "/feed/phone"      "handle-feed-phone")
+(server_get  "/feed/sns"        "handle-feed-sns")
+(server_get  "/feed/email"      "handle-feed-email")
+(server_get  "/comms"           "handle-comms-summary")
+(server_get  "/bank/:id"        "handle-bank")
+(server_get  "/inbox/:id"       "handle-inbox")
+(server_get  "/sent/:id"        "handle-sent")
+(server_get  "/needs"           "handle-needs")
+(server_get  "/relationships"   "handle-relationships")
+(server_get  "/memories/:id"    "handle-memories")
+(server_get  "/identity"        "handle-identity")
+(server_get  "/inbox-activity"  "handle-inbox-activity")
+(server_post "/tick"            "handle-tick")
+(server_get  "/health"          "handle-health")
+
+;; 30초 자동 틱
+(defn auto-tick [] (village-tick DB))
+(set_interval "auto-tick" 30000)
+
+(println "[ai-village] 포트 39100 시작 — 기억+욕구 엔진 v2")
+(println (str "[ai-village] DB=" DB))
+(server_start 39100)

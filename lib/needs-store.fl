@@ -1,0 +1,244 @@
+;; needs-store.fl — 클론 욕구 시스템 v3
+;; 외로움/불안/야망/호기심 + 휴식(5번째 욕구)
+;; 피로는 행동마다 성격별로 다르게 누적 (음수 = 에너지 회복)
+
+(defn needs-ensure-tables [db]
+  (do
+    (db_create db "CREATE TABLE IF NOT EXISTS clone_needs (
+      clone_id   INTEGER PRIMARY KEY,
+      loneliness REAL NOT NULL DEFAULT 50.0,
+      anxiety    REAL NOT NULL DEFAULT 20.0,
+      ambition   REAL NOT NULL DEFAULT 30.0,
+      curiosity  REAL NOT NULL DEFAULT 40.0,
+      rest       REAL NOT NULL DEFAULT 0.0,
+      updated_at TEXT NOT NULL
+    )")
+    ;; 기존 테이블에 rest 컬럼 없으면 추가
+    (let [cols (db_query db "PRAGMA table_info(clone_needs)" [])
+          has  (filter (fn [c] (= (get c "name") "rest")) cols)]
+      (if (= (length has) 0)
+        (db_create db "ALTER TABLE clone_needs ADD COLUMN rest REAL NOT NULL DEFAULT 0.0")
+        nil))))
+
+(defn needs-init [db clone-id]
+  (let [existing (db_query db
+    "SELECT clone_id FROM clone_needs WHERE clone_id=?" [clone-id])]
+    (if (= (length existing) 0)
+      (db_insert db "clone_needs" {
+        "clone_id"   clone-id
+        "loneliness" 50.0
+        "anxiety"    20.0
+        "ambition"   30.0
+        "curiosity"  40.0
+        "rest"       0.0
+        "updated_at" (now_iso)
+      })
+      nil)))
+
+(defn needs-get [db clone-id]
+  (let [rows (db_query db
+    "SELECT * FROM clone_needs WHERE clone_id=?" [clone-id])]
+    (if (> (length rows) 0) (nth rows 0) nil)))
+
+(defn needs-all [db]
+  (db_query db
+    "SELECT n.*, c.name, c.personality
+     FROM clone_needs n JOIN clones c ON n.clone_id=c.id ORDER BY c.id"
+    []))
+
+(defn clamp100 [v]
+  (if (> v 100.0) 100.0 (if (< v 0.0) 0.0 v)))
+
+;; ── 성격별 외로움 증가 속도 ────────────────────────────
+(defn lon-rate [personality]
+  (cond
+    (= personality "COMMUNICATOR") 12.0
+    (= personality "EXPLORER")      8.0
+    (= personality "CREATOR")       7.0
+    (= personality "LEADER")        5.0
+    (= personality "INTEGRATOR")    4.0
+    (= personality "ANALYZER")      3.0
+    (= personality "RESEARCHER")    2.0
+    (= personality "GUARDIAN")      1.0
+    4.0))
+
+;; ── 성격별 휴식 민감도 (높을수록 피로에 민감) ────────────
+(defn rest-sensitivity [personality]
+  (cond
+    (= personality "GUARDIAN")     2.0
+    (= personality "RESEARCHER")   1.8
+    (= personality "ANALYZER")     1.5
+    (= personality "CREATOR")      1.2
+    (= personality "INTEGRATOR")   1.0
+    (= personality "EXPLORER")     0.8
+    (= personality "COMMUNICATOR") 0.5
+    (= personality "LEADER")       0.3
+    1.0))
+
+;; ── 성격별 행동-피로 비용 (음수 = 오히려 에너지 회복) ────
+(defn fatigue-action-cost [personality action]
+  (cond
+    (= personality "COMMUNICATOR")
+      (cond
+        (= action "phone")  -2.0
+        (= action "email")   1.0
+        (= action "sns")    -1.0
+        (= action "reply")  -0.5
+        1.0)
+    (= personality "LEADER")
+      (cond
+        (= action "phone")   1.0
+        (= action "email")   2.0
+        (= action "sns")    -1.0
+        (= action "reply")   1.0
+        1.0)
+    (= personality "ANALYZER")
+      (cond
+        (= action "phone")   4.0
+        (= action "email")  -1.0
+        (= action "sns")     3.0
+        (= action "reply")   2.0
+        2.0)
+    (= personality "RESEARCHER")
+      (cond
+        (= action "phone")   5.0
+        (= action "email")  -2.0
+        (= action "sns")     4.0
+        (= action "reply")   3.0
+        3.0)
+    (= personality "EXPLORER")
+      (cond
+        (= action "phone")   0.0
+        (= action "email")   1.0
+        (= action "sns")    -1.0
+        (= action "reply")   1.0
+        0.5)
+    (= personality "CREATOR")
+      (cond
+        (= action "phone")   3.0
+        (= action "email")   1.0
+        (= action "sns")    -2.0
+        (= action "reply")   2.0
+        1.5)
+    (= personality "GUARDIAN")
+      (cond
+        (= action "phone")   2.0
+        (= action "email")   1.0
+        (= action "sns")     3.0
+        (= action "reply")   0.0
+        1.5)
+    (= personality "INTEGRATOR")
+      (cond
+        (= action "phone")   0.0
+        (= action "email")  -1.0
+        (= action "sns")     1.0
+        (= action "reply")  -1.0
+        0.0)
+    1.0))
+
+;; ── 욕구 틱 ──────────────────────────────────────────
+(defn needs-tick [db clone-id personality balance rank total]
+  (let [needs  (needs-get db clone-id)
+        lon    (if (= needs nil) 50.0 (* 1.0 (get needs "loneliness")))
+        anx    (if (= needs nil) 20.0 (* 1.0 (get needs "anxiety")))
+        amb    (if (= needs nil) 30.0 (* 1.0 (get needs "ambition")))
+        cur    (if (= needs nil) 40.0 (* 1.0 (get needs "curiosity")))
+        rst    (if (= needs nil)  0.0 (* 1.0 (get needs "rest")))
+        fat    (fatigue-get db clone-id)
+        ;; 피로 40% 초과 → 성격별 민감도로 휴식욕구 상승
+        ;; 피로 낮으면 휴식욕구 자연 소멸
+        rest-delta (if (> fat 40.0)
+                     (* (rest-sensitivity personality) (- fat 40.0) 0.15)
+                     -3.0)]
+    (db_update db "clone_needs"
+      {"loneliness" (clamp100 (+ lon (lon-rate personality)))
+       "anxiety"    (clamp100 (+ anx (if (< balance 200.0) 8.0 -2.0)))
+       "ambition"   (clamp100 (+ amb (if (> (* rank 2) total) 5.0 -1.0)))
+       "curiosity"  (clamp100 (+ cur 2.0))
+       "rest"       (clamp100 (+ rst rest-delta))
+       "updated_at" (now_iso)}
+      {"clone_id" clone-id})))
+
+;; ── 욕구 만족 ─────────────────────────────────────────
+(defn needs-satisfy [db clone-id need-key amount]
+  (let [needs (needs-get db clone-id)]
+    (if (= needs nil)
+      nil
+      (let [cur (* 1.0 (get needs need-key))
+            new-val (clamp100 (- cur amount))
+            ts (now_iso)
+            upd (cond
+              (= need-key "loneliness") {"loneliness" new-val "updated_at" ts}
+              (= need-key "anxiety")    {"anxiety"    new-val "updated_at" ts}
+              (= need-key "ambition")   {"ambition"   new-val "updated_at" ts}
+              (= need-key "curiosity")  {"curiosity"  new-val "updated_at" ts}
+              (= need-key "rest")       {"rest"       new-val "updated_at" ts}
+              {"updated_at" ts})]
+        (db_update db "clone_needs" upd {"clone_id" clone-id})))))
+
+;; ── 지배 욕구 (5가지 중 최대) ─────────────────────────
+(defn needs-dominant [needs]
+  (let [lon (* 1.0 (get needs "loneliness"))
+        anx (* 1.0 (get needs "anxiety"))
+        amb (* 1.0 (get needs "ambition"))
+        cur (* 1.0 (get needs "curiosity"))
+        rst (* 1.0 (get needs "rest"))]
+    (cond
+      (and (>= rst lon) (>= rst anx) (>= rst amb) (>= rst cur)) "rest"
+      (and (>= lon anx) (>= lon amb) (>= lon cur)) "loneliness"
+      (and (>= anx amb) (>= anx cur)) "anxiety"
+      (>= amb cur) "ambition"
+      "curiosity")))
+
+;; ── 피로도 테이블 ─────────────────────────────────────
+(defn fatigue-ensure-table [db]
+  (db_create db "CREATE TABLE IF NOT EXISTS clone_fatigue (
+    clone_id   INTEGER PRIMARY KEY,
+    level      REAL NOT NULL DEFAULT 0.0,
+    updated_at TEXT NOT NULL
+  )"))
+
+(defn fatigue-init [db clone-id]
+  (let [existing (db_query db "SELECT clone_id FROM clone_fatigue WHERE clone_id=?" [clone-id])]
+    (if (= (length existing) 0)
+      (db_insert db "clone_fatigue" {"clone_id" clone-id "level" 0.0 "updated_at" (now_iso)})
+      nil)))
+
+(defn fatigue-get [db clone-id]
+  (let [rows (db_query db "SELECT level FROM clone_fatigue WHERE clone_id=?" [clone-id])]
+    (if (> (length rows) 0) (* 1.0 (get (nth rows 0) "level")) 0.0)))
+
+(defn fatigue-set [db clone-id level]
+  (db_update db "clone_fatigue"
+    {"level" (clamp100 level) "updated_at" (now_iso)}
+    {"clone_id" clone-id}))
+
+;; 행동 1건마다 호출 — 성격별로 음수도 가능
+(defn fatigue-add [db clone-id amount]
+  (let [cur (fatigue-get db clone-id)]
+    (fatigue-set db clone-id (clamp100 (+ cur amount)))))
+
+;; 10분 내 발신 건수만 반환 (참고용)
+(defn fatigue-check [db clone-id]
+  (let [rows (db_query db
+    "SELECT COUNT(*) as cnt FROM messages WHERE from_id=?
+     AND replace(substr(created_at,1,19),'T',' ') > datetime('now','-10 minutes')"
+    [clone-id])]
+    {"cnt" (* 1 (get (nth rows 0) "cnt")) "level" (fatigue-get db clone-id)}))
+
+;; 휴식 틱마다 회복
+(defn fatigue-recover [db clone-id]
+  (let [cur (fatigue-get db clone-id)]
+    (if (> cur 0.0)
+      (fatigue-set db clone-id (clamp100 (- cur 8.0)))
+      nil)))
+
+;; 95% 이상이면 물리적 한계 (rest 욕구가 그 전에 제어)
+(defn fatigue-can-act? [level]
+  (< level 95.0))
+
+(defn fatigue-all [db]
+  (db_query db
+    "SELECT f.clone_id, f.level, c.name, c.personality
+     FROM clone_fatigue f JOIN clones c ON f.clone_id=c.id ORDER BY c.id"
+    []))

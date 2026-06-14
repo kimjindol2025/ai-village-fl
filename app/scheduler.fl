@@ -1,0 +1,257 @@
+;; scheduler.fl — 기억+욕구 자율 행동 엔진 v2
+
+(load "../lib/clones-store.fl")
+(load "../lib/behavior.fl")
+(load "../lib/messages-store.fl")
+(load "../lib/comms.fl")
+(load "../lib/memory-store.fl")
+(load "../lib/needs-store.fl")
+(load "../lib/identity-store.fl")
+
+;; ── 욕구 기반 행동 ──────────────────────────────────
+
+(defn find-clone-by-id [clones target-id]
+  (let [found (filter (fn [c] (= (get c "id") target-id)) clones)]
+    (if (> (length found) 0) (nth found 0) nil)))
+
+(defn clone-act [db clone clones]
+  (let [cid       (get clone "id")
+        cname     (get clone "name")
+        persona   (get clone "personality")
+        points    (get clone "points")
+        balance   (* 1.0 (get clone "balance"))
+        fat-level (fatigue-get db cid)]
+    ;; 95%+ = 물리적 한계 (극단 케이스)
+    (if (not (fatigue-can-act? fat-level))
+      (do
+        (fatigue-recover db cid)
+        (println (str "  [탈진] " cname " 피로" (floor fat-level) "% 물리적 한계")))
+      (let [needs (needs-get db cid)]
+        (if (= needs nil)
+          nil
+          (let [dominant (needs-dominant needs)
+                level    (* 1.0 (get needs dominant))]
+            (if (< level 38.0)
+              (println (str "  [쉬는중] " cname " " dominant " " (floor level)))
+              (cond
+
+                ;; ── 휴식 욕구 ────────────────────────────
+                ;; LEADER는 40% 확률로 무시하고 야망으로 대체 (일중독)
+                (= dominant "rest")
+                  (if (and (= persona "LEADER") (< (rand-int 100) 40))
+                    (let [cfg  (behavior-config persona)
+                          mult (* 1 (get cfg "point-mult"))
+                          pts  (action-points "share" mult)]
+                      (do
+                        (clone-add-points db cid pts)
+                        (db_insert db "sns_logs"
+                          {"clone_id" cid "action" "share"
+                           "points_earned" pts "created_at" (now_iso)})
+                        (fatigue-add db cid (fatigue-action-cost persona "sns"))
+                        (println (str "  [일중독] " cname " 휴식무시→SNS (피로" (floor fat-level) "%)"))))
+                    (do
+                      (fatigue-recover db cid)
+                      (needs-satisfy db cid "rest" 35.0)
+                      (println (str "  [휴식] " cname " 쉬는 중 (욕구" (floor level) "% / 피로" (floor fat-level) "%)"))))
+
+                ;; ── 외로움 → 관계 기반 채널 선택 ────────
+                (= dominant "loneliness")
+                  (let [best-id (memory-best-target-id db cid)
+                        others  (filter (fn [c] (not (= (get c "id") cid))) clones)
+                        target  (if (= best-id nil)
+                                  (nth others (rand-int (length others)))
+                                  (let [t (find-clone-by-id clones best-id)]
+                                    (if (= t nil) (nth others (rand-int (length others))) t)))
+                        tid     (get target "id")
+                        tname   (get target "name")
+                        aff     (memory-affinity db cid tid)
+                        ;; 전화 피로비용 계산 (음수면 소통자에게 전화는 에너지)
+                        phone-cost (fatigue-action-cost persona "phone")
+                        email-cost (fatigue-action-cost persona "email")
+                        sns-cost   (fatigue-action-cost persona "sns")
+                        ;; 피로비용이 높은 채널 회피: phone-cost > 3이면 이메일 우선
+                        prefer-email (> phone-cost 3.0)]
+                    (do
+                      (cond
+                        ;; 호감도 20+ → 전화 (단, 전화 피로비용 높으면 이메일)
+                        (and (> aff 20) (not prefer-email))
+                          (do
+                            (msg-send db cid tid "phone" nil
+                              (phone-body persona tname points))
+                            (fatigue-add db cid phone-cost)
+                            (memory-add db cid tid "called" 3
+                              (str "친한 사이라 전화 (호감" aff ")"))
+                            (println (str "  [친구전화] " cname "→" tname
+                                         " 호감" aff " 피로" (floor phone-cost) "%↑")))
+                        ;; 호감도 20+ 이지만 전화 피로비용 높음 → 이메일
+                        (and (> aff 20) prefer-email)
+                          (do
+                            (msg-send db cid tid "email"
+                              (email-subject persona)
+                              (email-body cname persona tname points balance))
+                            (fatigue-add db cid email-cost)
+                            (memory-add db cid tid "emailed" 5
+                              (str "전화 대신 이메일 (호감" aff " / 전화피로비" phone-cost ")"))
+                            (println (str "  [전화회피→이메일] " cname "→" tname
+                                         " (전화피로" phone-cost "%)")))
+                        ;; 호감도 -15 이하 → 싫은 사람 피하고 SNS
+                        (< aff -15)
+                          (do
+                            (msg-send db cid nil "sns" nil
+                              (sns-body cname persona points balance nil))
+                            (fatigue-add db cid sns-cost)
+                            (println (str "  [회피→SNS] " cname " (" tname " 피함 호감" aff ")")))
+                        ;; 그 외 → 이메일
+                        true
+                          (do
+                            (msg-send db cid tid "email"
+                              (email-subject persona)
+                              (email-body cname persona tname points balance))
+                            (fatigue-add db cid email-cost)
+                            (memory-add db cid tid "emailed" 5
+                              (str "연락해봄 (호감" aff ")"))
+                            (println (str "  [이메일] " cname "→" tname " 호감" aff))))
+                      (needs-satisfy db cid "loneliness" 25.0)))
+
+                ;; ── 불안 → SNS 활동 ──────────────────────
+                (= dominant "anxiety")
+                  (let [cfg    (behavior-config persona)
+                        mult   (* 1 (get cfg "point-mult"))
+                        action (pick-sns-action persona)
+                        pts    (action-points action mult)]
+                    (do
+                      (clone-add-points db cid pts)
+                      (db_insert db "sns_logs"
+                        {"clone_id" cid "action" action
+                         "points_earned" pts "created_at" (now_iso)})
+                      (fatigue-add db cid (fatigue-action-cost persona "sns"))
+                      (needs-satisfy db cid "anxiety" 22.0)
+                      (println (str "  [불안→SNS] " cname " " action " +" pts "pt"))))
+
+                ;; ── 야망 → 공격적 활동 ───────────────────
+                (= dominant "ambition")
+                  (let [cfg     (behavior-config persona)
+                        mult    (* 1 (get cfg "point-mult"))
+                        pts     (action-points "share" mult)
+                        top-row (db_query db "SELECT id, name, points FROM clones ORDER BY points DESC LIMIT 1" [])
+                        top     (if (> (length top-row) 0) (nth top-row 0) nil)]
+                    (do
+                      (clone-add-points db cid pts)
+                      (db_insert db "sns_logs"
+                        {"clone_id" cid "action" "share"
+                         "points_earned" pts "created_at" (now_iso)})
+                      (fatigue-add db cid (fatigue-action-cost persona "sns"))
+                      (if (and (not (= top nil)) (not (= cid (get top "id"))))
+                        (do
+                          (msg-send db cid nil "sns" nil
+                            (str "🔥 " cname " " points "pt! "
+                                 (get top "name") "(" (get top "points") "pt) 따라잡는 중!"))
+                          (memory-add db cid (get top "id") "rival" -3 "라이벌 의식"))
+                        nil)
+                      (needs-satisfy db cid "ambition" 22.0)
+                      (println (str "  [야망→도전] " cname " 공유+" pts "pt"))))
+
+                ;; ── 호기심 → 모르는 사람에게 이메일 ───────
+                (= dominant "curiosity")
+                  (let [unknown-id (memory-unknown-target-id db cid clones)
+                        others     (filter (fn [c] (not (= (get c "id") cid))) clones)
+                        tid        (if (= unknown-id nil)
+                                     (get (nth others (rand-int (length others))) "id")
+                                     unknown-id)
+                        target     (find-clone-by-id clones tid)]
+                    (if (= target nil)
+                      nil
+                      (let [tname (get target "name")]
+                        (do
+                          (msg-send db cid tid "email"
+                            (str "[처음 연락드려요] " (email-subject persona))
+                            (email-body cname persona tname points balance))
+                          (fatigue-add db cid (fatigue-action-cost persona "email"))
+                          (memory-add db cid tid "curious-contact" 8 "호기심에 첫 연락")
+                          (needs-satisfy db cid "curiosity" 30.0)
+                          (println (str "  [호기심→탐색] " cname "→" tname " (첫접촉)"))))))
+
+                nil))))))))
+
+
+
+;; ── 받은 메시지 처리 — 읽기 → 반응 → 답장/넘김 ──────
+
+(defn process-inbox [db clone]
+  (let [cid     (get clone "id")
+        cname   (get clone "name")
+        persona (get clone "personality")
+        ;; 미읽음만 오래된 순으로 5건씩 처리 (backlog 소화)
+        inbox   (msg-inbox-unread db cid 5)]
+    (if (> (length inbox) 0)
+      (println (str "  [📬] " cname " 미읽음 확인 중 " (length inbox) "건"))
+      nil)
+    (map (fn [msg]
+      (let [mid       (get msg "id")
+            channel   (get msg "channel")
+            from-id   (get msg "from_id")
+            from-name (get msg "from_name")]
+        (do  ;; inbox-unread은 이미 read_flag=0 보장
+            ;; ① 읽기: 채널별 외로움 즉시 해소
+            (let [lon-relief (cond
+                  (= channel "phone") 20.0
+                  (= channel "email") 10.0
+                  (= channel "sns")   2.0
+                  5.0)]
+              (do
+                (needs-satisfy db cid "loneliness" lon-relief)
+                (println (str "  [읽기] " cname " ← " from-name
+                              " [" channel "] 외로움 -" (floor lon-relief)))))
+            ;; ② 기억 기록 (SNS 제외)
+            (if (not (= channel "sns"))
+              (memory-add db cid from-id "received" 5
+                (str channel "로 연락옴"))
+              nil)
+            ;; ③ 답장 여부 판단
+            (if (and (not (= channel "sns"))
+                     (= (get msg "replied") 0)
+                     (should-reply? persona channel))
+              ;; 답장
+              (do
+                (msg-send db cid from-id channel nil
+                  (reply-body channel from-name persona (get msg "body")))
+                (msg-mark-replied db mid)
+                (memory-add db from-id cid "got-reply" 15
+                  (str cname "이 " channel " 답장함"))
+                (memory-add db cid from-id "i-replied" 2 "답장함")
+                (needs-satisfy db cid "loneliness" 5.0)
+                (println (str "  [답장] " cname " → " from-name " [" channel "]")))
+              ;; 읽고 넘김
+              (do
+                (msg-mark-read-single db mid)
+                (if (not (= channel "sns"))
+                  (do
+                    (memory-add db from-id cid "was-ignored" -8
+                      (str cname "이 " channel " 안 씀"))
+                    (println (str "  [읽고넘김] " cname " / " from-name " 답장 패스")))
+                  nil))))))
+    inbox)))
+
+;; ── 메인 틱 ──────────────────────────────────────────
+
+(defn village-tick [db]
+  (let [clones (clones-list db)
+        total  (length clones)]
+    (do
+      (println (str "[tick] " (now_iso) " — 기억+욕구 엔진 v2"))
+      (map (fn [clone]
+        (let [cid     (get clone "id")
+              persona (get clone "personality")
+              balance (* 1.0 (get clone "balance"))
+              points  (get clone "points")
+              rank-rows (db_query db
+                "SELECT COUNT(*)+1 as rank FROM clones WHERE points > ?" [points])
+              rank    (* 1 (get (nth rank-rows 0) "rank"))]
+          (do
+            (needs-init db cid)
+            (process-inbox db clone)
+            (needs-tick db cid persona balance rank total)
+            (clone-act db clone clones)
+            nil)))
+        clones)
+      (println "[tick] 완료"))))
