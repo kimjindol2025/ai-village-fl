@@ -387,7 +387,7 @@
     <button class="tab-btn" data-tab="admin" id="tab-btn-admin">⚙ 관리자</button>
   </div>
   <span id="tick-result"></span>
-  <span class="status-bar">자동갱신 5초 <span id="refresh-dot"></span></span>
+  <span class="status-bar">자동갱신 15초 <span id="refresh-dot"></span></span>
   <button class="tick-btn" id="tick-btn">⚡ 틱 실행</button>
 </header>
 
@@ -967,9 +967,9 @@ async function refreshAll() {
   dot.classList.remove('spin');
 }
 
-// 초기 로드 + 5초 자동갱신
+// 초기 로드 + 15초 자동갱신 (11req×4회=44req/분, 레이트리밋 500/60s)
 refreshAll();
-setInterval(refreshAll, 5000);
+setInterval(refreshAll, 15000);
 
 // ── 탭 전환 ──────────────────────────────────────────
 function switchTab(name) {

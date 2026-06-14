@@ -252,6 +252,7 @@
 (defn auto-tick [] (village-tick DB))
 (set_interval "auto-tick" 30000)
 
+(server_rate_limit 500 60000)
 (println "[ai-village] 포트 39100 시작 — 기억+욕구 엔진 v2")
 (println (str "[ai-village] DB=" DB))
 (server_start 39100)
