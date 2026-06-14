@@ -3,15 +3,15 @@
 ;; ── 성격별 채널 성향 ──────────────────────────────────
 (defn comms-config [personality]
   (cond
-    (= personality "GUARDIAN")     {"phone-prob" 10 "sns-prob" 15 "email-prob" 20 "reply-rate" 30}
-    (= personality "LEADER")       {"phone-prob" 60 "sns-prob" 70 "email-prob" 50 "reply-rate" 80}
-    (= personality "ANALYZER")     {"phone-prob" 20 "sns-prob" 30 "email-prob" 60 "reply-rate" 70}
-    (= personality "RESEARCHER")   {"phone-prob" 10 "sns-prob" 20 "email-prob" 70 "reply-rate" 50}
-    (= personality "EXPLORER")     {"phone-prob" 70 "sns-prob" 80 "email-prob" 30 "reply-rate" 60}
-    (= personality "CREATOR")      {"phone-prob" 40 "sns-prob" 90 "email-prob" 50 "reply-rate" 65}
-    (= personality "COMMUNICATOR") {"phone-prob" 90 "sns-prob" 95 "email-prob" 80 "reply-rate" 98}
-    (= personality "INTEGRATOR")   {"phone-prob" 50 "sns-prob" 60 "email-prob" 60 "reply-rate" 75}
-    {"phone-prob" 30 "sns-prob" 40 "email-prob" 40 "reply-rate" 50}))
+    (= personality "GUARDIAN")     {"phone-prob" 10 "sns-prob" 15 "email-prob" 20 "reply-rate" 20}
+    (= personality "LEADER")       {"phone-prob" 60 "sns-prob" 70 "email-prob" 50 "reply-rate" 55}
+    (= personality "ANALYZER")     {"phone-prob" 20 "sns-prob" 30 "email-prob" 60 "reply-rate" 50}
+    (= personality "RESEARCHER")   {"phone-prob" 10 "sns-prob" 20 "email-prob" 70 "reply-rate" 35}
+    (= personality "EXPLORER")     {"phone-prob" 70 "sns-prob" 80 "email-prob" 30 "reply-rate" 45}
+    (= personality "CREATOR")      {"phone-prob" 40 "sns-prob" 90 "email-prob" 50 "reply-rate" 50}
+    (= personality "COMMUNICATOR") {"phone-prob" 90 "sns-prob" 95 "email-prob" 80 "reply-rate" 70}
+    (= personality "INTEGRATOR")   {"phone-prob" 50 "sns-prob" 60 "email-prob" 60 "reply-rate" 55}
+    {"phone-prob" 30 "sns-prob" 40 "email-prob" 40 "reply-rate" 40}))
 
 ;; ── 전화 메시지 템플릿 (짧고 즉각적) ──────────────────
 (defn phone-body [from-persona to-name points]
@@ -80,15 +80,24 @@
            "열심히 활동 중입니다.\n\n"
            "앞으로도 잘 부탁드립니다.\n" from-name " 올림"))))
 
-;; ── 수신 메시지에 답장 결정 ──────────────────────────
-(defn should-reply? [personality channel]
-  (let [cfg (comms-config personality)
-        rate (get cfg "reply-rate")
-        bonus (cond
-          (= channel "phone") 20
-          (= channel "email") 10
-          0)]
-    (< (rand-int 100) (+ rate bonus))))
+;; ── 수신 메시지에 답장 결정 (호감도 반영) ──────────────
+(defn affinity-bonus [aff]
+  ;; 호감도 구간별 답장 확률 보정
+  ;; 범위: 실측 138~65000 (누적 기억 가중치 합)
+  (if (> aff 10000) 40
+    (if (> aff 3000)  20
+      (if (> aff 500)   0
+        (if (> aff 0)  -25
+          -50)))))
+
+(defn should-reply? [personality channel affinity]
+  (let [cfg      (comms-config personality)
+        rate     (get cfg "reply-rate")
+        ch-bonus (if (= channel "phone") 20
+                   (if (= channel "email") 10 0))
+        aff-mod  (affinity-bonus affinity)
+        final    (+ rate ch-bonus aff-mod)]
+    (< (rand-int 100) final)))
 
 (defn reply-body [channel from-name to-persona original-body]
   (cond

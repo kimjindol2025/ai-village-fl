@@ -207,10 +207,10 @@
               (memory-add db cid from-id "received" 5
                 (str channel "로 연락옴"))
               nil)
-            ;; ③ 답장 여부 판단
+            ;; ③ 답장 여부 판단 (호감도 반영)
             (if (and (not (= channel "sns"))
                      (= (get msg "replied") 0)
-                     (should-reply? persona channel))
+                     (should-reply? persona channel (memory-affinity db cid from-id)))
               ;; 답장
               (do
                 (msg-send db cid from-id channel nil
@@ -226,7 +226,7 @@
                 (msg-mark-read-single db mid)
                 (if (not (= channel "sns"))
                   (do
-                    (memory-add db from-id cid "was-ignored" -8
+                    (memory-add db from-id cid "was-ignored" -30
                       (str cname "이 " channel " 안 씀"))
                     (println (str "  [읽고넘김] " cname " / " from-name " 답장 패스")))
                   nil))))))
