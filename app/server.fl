@@ -233,6 +233,7 @@
 
 (server_get  "/"                "handle-dashboard")
 (server_get  "/status"          "handle-status")
+(server_get  "/clone/:id/interview" "handle-clone-interview")
 (server_get  "/clone/:id"       "handle-clone-detail")
 (server_get  "/leaderboard"     "handle-leaderboard")
 (server_get  "/feed"            "handle-feed")
@@ -266,6 +267,69 @@
 ;; 30초 자동 틱
 (defn auto-tick [] (village-tick DB))
 (set_interval "auto-tick" 30000)
+
+(define OLLAMA "http://192.168.45.253:11434")
+
+(defn ollama-ask [prompt]
+  (let [res (http_post_json (str OLLAMA "/api/generate")
+               {"model" "llama3.2:1b" "prompt" prompt "stream" false})]
+    (get (get res "data") "response")))
+
+(defn handle-clone-interview [req]
+  (let [id       (server_req_param req "id")
+        question (server_req_query req "q")
+        clone    (clone-get DB id)]
+    (if (= clone nil)
+      (server_status 404 {"error" "not_found"})
+      (let [idn     (identity-get DB id)
+            needs   (nth (db_query DB "SELECT * FROM clone_needs WHERE clone_id=?" [id]) 0)
+            fat     (fatigue-get DB id)
+            top-aff (db_query DB
+                      "SELECT c.name as tname, SUM(m.weight) as score
+                       FROM clone_memories m JOIN clones c ON m.target_id=c.id
+                       WHERE m.clone_id=? GROUP BY m.target_id ORDER BY score DESC LIMIT 3"
+                      [id])
+            recent  (db_query DB
+                      "SELECT event_type, detail FROM clone_memories
+                       WHERE clone_id=? ORDER BY id DESC LIMIT 5" [id])
+            cname   (get clone "name")
+            persona (get clone "personality")
+            ;; 컨텍스트 프롬프트 조립
+            ctx (str
+              "너는 AI 마을의 클론 " cname "이다.\n"
+              "성격: " persona "\n"
+              "목적: " (if (= idn nil) "?" (get idn "purpose")) "\n"
+              "가치관: " (if (= idn nil) "?" (get idn "clone_values")) "\n"
+              "두려움: " (if (= idn nil) "?" (get idn "fear")) "\n"
+              "현재 욕구: "
+                "외로움" (if (= needs nil) "?" (floor (* 1.0 (get needs "loneliness")))) "% "
+                "야망" (if (= needs nil) "?" (floor (* 1.0 (get needs "ambition")))) "% "
+                "호기심" (if (= needs nil) "?" (floor (* 1.0 (get needs "curiosity")))) "%\n"
+              "피로도: " (floor fat) "%\n"
+              "친한 상대: " (if (> (length top-aff) 0)
+                (str (get (nth top-aff 0) "tname") "(" (get (nth top-aff 0) "score") "점)")
+                "없음") "\n"
+              "최근 기억: " (if (> (length recent) 0)
+                (get (nth recent 0) "detail") "없음") "\n\n"
+              "질문: " question "\n\n"
+              "위 상태를 바탕으로 " cname "의 입장에서 한국어로 2~3문장 이내로 솔직하게 대답해라. "
+              "자기 자신을 3인칭으로 부르지 말고, 1인칭으로 말해라.")
+            answer (ollama-ask ctx)
+            ;; 인터뷰 자체를 기억에 저장
+            _ (db_insert DB "clone_memories" {
+                "clone_id"   id
+                "target_id"  id
+                "event_type" "interview"
+                "weight"     2
+                "detail"     (str "질문받음: " question)
+                "created_at" (now_iso)
+              })]
+        (server_json {
+          "clone"    cname
+          "persona"  persona
+          "question" question
+          "answer"   answer
+        })))))
 
 (server_rate_limit 500 60000)
 (println "[ai-village] 포트 39100 시작 — 기억+욕구 엔진 v2")
