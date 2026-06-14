@@ -336,6 +336,18 @@
   .ce-input { background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 3px 7px; border-radius: 4px; width: 90px; font-size: 12px; }
   .ce-input:focus { outline: none; border-color: #6366f1; }
 
+  /* stats 서브 행 */
+  .stats-group-title { font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin-bottom:6px; }
+  .stats-sub-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .stats-chip { font-size:11px; padding:2px 8px; border-radius:4px; font-weight:600; }
+  .stats-num  { font-size:13px; font-weight:700; margin-right:10px; }
+  .phone-chip  { background:#78350f; color:#fde68a; }
+  .sns-chip    { background:#2e1065; color:#c4b5fd; }
+  .email-chip  { background:#1e3a5f; color:#93c5fd; }
+  .ok-chip     { background:#14532d; color:#86efac; }
+  .warn-chip   { background:#451a03; color:#fed7aa; }
+  .danger-chip { background:#450a0a; color:#fca5a5; }
+
   /* 토스트 */
   #admin-toast {
     position: fixed; bottom: 24px; right: 24px;
@@ -1006,27 +1018,50 @@ async function adminPost(url, label) {
 // ── DB 현황 ───────────────────────────────────────────
 async function loadAdminStats() {
   const r = await fetch(API + '/admin/stats').then(r=>r.json());
+  const msg = r.messages || {};
+  const sns = r.sns_logs  || {};
+  const mem = r.memories  || {};
+  const total = (msg.total||0) + (sns.total||0) + (r.bank_logs||0) + (r.shop_logs||0) + (mem.total||0);
+
   document.getElementById('admin-stats-body').innerHTML = `
-    <div class="admin-row">
-      <span class="admin-label">💬 메시지</span>
-      <span class="admin-cnt">${fmtNum(r.messages)}건</span>
+    <!-- 전체 합계 -->
+    <div style="text-align:center; padding:12px 0 16px; border-bottom:1px solid var(--border); margin-bottom:12px;">
+      <div style="font-size:28px; font-weight:800; color:var(--text)">${fmtNum(total)}</div>
+      <div style="font-size:11px; color:var(--muted); margin-top:2px;">전체 레코드 수</div>
     </div>
-    <div class="admin-row">
-      <span class="admin-label">📢 SNS 로그</span>
-      <span class="admin-cnt">${fmtNum(r.sns_logs)}건</span>
+
+    <!-- 메시지 -->
+    <div class="stats-group-title">💬 메시지 — 총 <strong>${fmtNum(msg.total||0)}건</strong></div>
+    <div class="stats-sub-row">
+      <span class="stats-chip phone-chip">📞 전화</span><span class="stats-num">${fmtNum(msg.phone||0)}건</span>
+      <span class="stats-chip sns-chip">📢 SNS</span><span class="stats-num">${fmtNum(msg.sns||0)}건</span>
+      <span class="stats-chip email-chip">📧 이메일</span><span class="stats-num">${fmtNum(msg.email||0)}건</span>
     </div>
-    <div class="admin-row">
-      <span class="admin-label">🏦 은행 로그</span>
-      <span class="admin-cnt">${fmtNum(r.bank_logs)}건</span>
+    <div class="stats-sub-row" style="margin-top:4px;">
+      <span class="stats-chip ok-chip">✅ 읽음</span><span class="stats-num">${fmtNum(msg.read||0)}건</span>
+      <span class="stats-chip warn-chip">📭 미답장</span><span class="stats-num">${fmtNum(msg.unreplied||0)}건</span>
     </div>
-    <div class="admin-row">
-      <span class="admin-label">🛍 상점 로그</span>
-      <span class="admin-cnt">${fmtNum(r.shop_logs)}건</span>
+
+    <!-- SNS 로그 -->
+    <div class="stats-group-title" style="margin-top:12px;">📢 SNS 활동 — 총 <strong>${fmtNum(sns.total||0)}건</strong></div>
+    <div class="stats-sub-row">
+      <span class="stats-chip sns-chip">누적 포인트</span><span class="stats-num">${fmtNum(sns.total_pts||0)}pt</span>
     </div>
-    <div class="admin-row">
-      <span class="admin-label">🧠 기억 (호감도)</span>
-      <span class="admin-cnt">${fmtNum(r.memories)}건</span>
-    </div>`;
+
+    <!-- 은행/상점 -->
+    <div class="stats-group-title" style="margin-top:12px;">🏦 거래 기록</div>
+    <div class="stats-sub-row">
+      <span class="stats-chip ok-chip">은행 로그</span><span class="stats-num">${fmtNum(r.bank_logs||0)}건</span>
+      <span class="stats-chip warn-chip">상점 로그</span><span class="stats-num">${fmtNum(r.shop_logs||0)}건</span>
+    </div>
+
+    <!-- 기억 -->
+    <div class="stats-group-title" style="margin-top:12px;">🧠 기억/호감도 — 총 <strong>${fmtNum(mem.total||0)}건</strong></div>
+    <div class="stats-sub-row">
+      <span class="stats-chip ok-chip">💚 긍정</span><span class="stats-num">${fmtNum(mem.positive||0)}건</span>
+      <span class="stats-chip danger-chip">❤️ 부정</span><span class="stats-num">${fmtNum(mem.negative||0)}건</span>
+    </div>
+  `;
 }
 
 // ── 피로도 슬라이더 ───────────────────────────────────

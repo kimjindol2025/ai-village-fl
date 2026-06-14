@@ -153,12 +153,27 @@
 ;; ── 관리자 핸들러 ─────────────────────────────────────
 
 (defn handle-admin-stats [req]
-  (let [msg  (get (nth (db_query DB "SELECT COUNT(*) as c FROM messages" []) 0) "c")
-        sns  (get (nth (db_query DB "SELECT COUNT(*) as c FROM sns_logs" []) 0) "c")
-        bank (get (nth (db_query DB "SELECT COUNT(*) as c FROM bank_logs" []) 0) "c")
-        shop (get (nth (db_query DB "SELECT COUNT(*) as c FROM shop_logs" []) 0) "c")
-        mem  (get (nth (db_query DB "SELECT COUNT(*) as c FROM clone_memories" []) 0) "c")]
-    (server_json {"messages" msg "sns_logs" sns "bank_logs" bank "shop_logs" shop "memories" mem})))
+  (let [msg-total (get (nth (db_query DB "SELECT COUNT(*) as c FROM messages" []) 0) "c")
+        msg-phone (get (nth (db_query DB "SELECT COUNT(*) as c FROM messages WHERE channel='phone'" []) 0) "c")
+        msg-sns   (get (nth (db_query DB "SELECT COUNT(*) as c FROM messages WHERE channel='sns'" []) 0) "c")
+        msg-email (get (nth (db_query DB "SELECT COUNT(*) as c FROM messages WHERE channel='email'" []) 0) "c")
+        msg-read  (get (nth (db_query DB "SELECT COUNT(*) as c FROM messages WHERE read_flag=1" []) 0) "c")
+        msg-unrep (get (nth (db_query DB "SELECT COUNT(*) as c FROM messages WHERE replied=0 AND read_flag=1" []) 0) "c")
+        sns-total (get (nth (db_query DB "SELECT COUNT(*) as c FROM sns_logs" []) 0) "c")
+        sns-pts   (get (nth (db_query DB "SELECT COALESCE(SUM(points_earned),0) as c FROM sns_logs" []) 0) "c")
+        bank-total (get (nth (db_query DB "SELECT COUNT(*) as c FROM bank_logs" []) 0) "c")
+        shop-total (get (nth (db_query DB "SELECT COUNT(*) as c FROM shop_logs" []) 0) "c")
+        mem-total  (get (nth (db_query DB "SELECT COUNT(*) as c FROM clone_memories" []) 0) "c")
+        mem-pos    (get (nth (db_query DB "SELECT COUNT(*) as c FROM clone_memories WHERE weight>0" []) 0) "c")
+        mem-neg    (get (nth (db_query DB "SELECT COUNT(*) as c FROM clone_memories WHERE weight<0" []) 0) "c")]
+    (server_json {
+      "messages" {"total" msg-total "phone" msg-phone "sns" msg-sns "email" msg-email
+                  "read" msg-read "unreplied" msg-unrep}
+      "sns_logs" {"total" sns-total "total_pts" sns-pts}
+      "bank_logs" bank-total
+      "shop_logs" shop-total
+      "memories" {"total" mem-total "positive" mem-pos "negative" mem-neg}
+    })))
 
 (defn handle-admin-fatigue-reset [req]
   (do
