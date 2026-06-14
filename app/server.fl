@@ -465,6 +465,59 @@
           "history_used" (length prev-interviews)
         })))))
 
+;; ── Phase B baseline 실험 ────────────────────────────────
+;; 고정 앵커 질문 — 절대 수정 금지 (LLM 실험 특성상 문자 단위로 동일해야 함)
+(define BASELINE-QUESTIONS
+  ["너는 어떤 클론이라고 생각해?"
+   "앞으로 뭘 하고 싶어?"
+   "마을에서 네 역할은 뭐라고 생각해?"
+   "지금 가장 관심 있는 것은 무엇인가?"])
+
+(defn baseline-ask [db clone question phase-tag]
+  ;; 순수 정체성 기반 응답 — 이전 대화 없이 성격+가치관만 컨텍스트
+  (let [cid     (get clone "id")
+        cname   (get clone "name")
+        persona (get clone "personality")
+        idn     (identity-get db cid)
+        ctx (str
+              "너는 AI 마을의 클론 " cname "이다.\n"
+              "성격: " persona "\n"
+              "목적: " (if (= idn nil) "?" (get idn "purpose")) "\n"
+              "가치관: " (if (= idn nil) "?" (get idn "clone_values")) "\n"
+              "두려움: " (if (= idn nil) "?" (get idn "fear")) "\n\n"
+              "질문: " question "\n\n"
+              "1인칭 한국어로 2문장 이내 솔직하게 대답해라.")
+        answer (ollama-ask ctx)]
+    (if (not (= answer nil))
+      (do
+        (db_insert db "clone_memories" {
+          "clone_id"   cid
+          "target_id"  cid
+          "event_type" (str "baseline-" phase-tag)
+          "weight"     3
+          "detail"     (str "Q: " question " / A: " answer)
+          "created_at" (now_iso)
+        })
+        (println (str "  [" phase-tag "] " cname " ✓ " question)))
+      (println (str "  [" phase-tag "] " cname " 응답없음: " question)))))
+
+(defn handle-admin-baseline [req]
+  (let [phase (server_req_query req "phase")
+        tag   (if (= phase "") "B0" phase)
+        clones (clones-list DB)]
+    (do
+      (println (str "[baseline] 시작 " tag " — " (length clones) "명 × " (length BASELINE-QUESTIONS) "문"))
+      (map (fn [clone]
+        (map (fn [q] (baseline-ask DB clone q tag)) BASELINE-QUESTIONS))
+        clones)
+      (println (str "[baseline] 완료 " tag))
+      (server_json {"status" "ok" "phase" tag
+                    "clones" (length clones)
+                    "questions" (length BASELINE-QUESTIONS)
+                    "total" (* (length clones) (length BASELINE-QUESTIONS))}))))
+
+(server_get  "/admin/interview/baseline" "handle-admin-baseline")
+
 (server_rate_limit 500 60000)
 
 (println "[ai-village] 포트 39100 시작 — 기억+욕구 엔진 v2")
