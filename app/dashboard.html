@@ -303,12 +303,12 @@
 <body>
 
 <!-- 클론 상세 드로어 -->
-<div class="drawer-overlay" id="drawer-overlay" onclick="closeDrawer(event)">
+<div class="drawer-overlay" id="drawer-overlay">
   <div class="drawer" id="drawer">
     <div class="drawer-head" id="drawer-head">
       <span id="drawer-persona"></span>
       <span id="drawer-name" class="dname"></span>
-      <button class="close-btn" onclick="closeDrawerBtn()">✕</button>
+      <button class="close-btn" id="drawer-close-btn">✕</button>
     </div>
     <div class="drawer-body" id="drawer-body">
       <div class="loading-center">불러오는 중...</div>
@@ -321,7 +321,7 @@
   <span id="health-badge" class="badge">●  연결 중</span>
   <span id="tick-result"></span>
   <span class="status-bar">자동갱신 5초 <span id="refresh-dot"></span></span>
-  <button class="tick-btn" onclick="manualTick()">⚡ 틱 실행</button>
+  <button class="tick-btn" id="tick-btn">⚡ 틱 실행</button>
 </header>
 
 <div class="layout">
@@ -426,7 +426,7 @@ async function loadClones() {
   const maxPts = Math.max(...clones.map(c=>c.points||0), 1);
   document.getElementById('clone-grid').innerHTML = clones.map(c => {
     const pct = Math.round((c.points / maxPts) * 100);
-    return `<div class="clone-card" onclick="openDrawer(${c.id})">
+    return `<div class="clone-card" data-clone-id="${c.id}">
       <div class="clone-top">
         <span class="persona-badge p-${c.personality}">${PERSONA_SHORT[c.personality]||c.personality}</span>
         <span class="clone-name">${c.name}</span>
@@ -548,8 +548,20 @@ async function loadMsgFeed() {
 
 // ── 클론 상세 드로어 ─────────────────────────────────
 function closeDrawerBtn() { document.getElementById('drawer-overlay').classList.remove('open'); }
-function closeDrawer(e) { if(e.target===document.getElementById('drawer-overlay')) closeDrawerBtn(); }
+
+// 정적 이벤트 등록 (onclick="" 대신 addEventListener — CSP script-src 준수)
+document.getElementById('drawer-overlay').addEventListener('click', e => {
+  if (e.target === document.getElementById('drawer-overlay')) closeDrawerBtn();
+});
+document.getElementById('drawer-close-btn').addEventListener('click', closeDrawerBtn);
+document.getElementById('tick-btn').addEventListener('click', manualTick);
 document.addEventListener('keydown', e => { if(e.key==='Escape') closeDrawerBtn(); });
+
+// 클론 카드 이벤트 위임 (data-clone-id 속성 기반)
+document.getElementById('clone-grid').addEventListener('click', e => {
+  const card = e.target.closest('.clone-card');
+  if (card && card.dataset.cloneId) openDrawer(card.dataset.cloneId);
+});
 
 async function openDrawer(id) {
   const overlay = document.getElementById('drawer-overlay');
