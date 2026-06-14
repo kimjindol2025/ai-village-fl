@@ -268,6 +268,116 @@
 (defn auto-tick [] (village-tick DB))
 (set_interval "auto-tick" 30000)
 
+;; ── 자동 인터뷰 스케줄러 ─────────────────────────────────
+;; 5종 질문 뱅크: 상태 / 관계 / 행동 / 자기인식 / 미래(핵심)
+
+(define AQ-STATE
+  ["요즘 기분이 어때?"
+   "요즘 힘든 일이 있어?"
+   "최근 가장 만족스러웠던 일은 뭐야?"
+   "지금 에너지가 제일 빠지는 게 뭐야?"])
+
+(define AQ-BEHAVIOR
+  ["왜 SNS 활동을 자주 하는 것 같아?"
+   "연락할 때 주로 어떤 방식을 택해?"
+   "최근 행동 중에 스스로도 의외였던 게 있어?"
+   "왜 그 클론에게 먼저 연락했어?"])
+
+(define AQ-SELF
+  ["너는 어떤 클론이라고 생각해?"
+   "마을에서 네 역할은 뭐라고 생각해?"
+   "최근 달라진 점이 있어?"
+   "스스로 어떤 성격인 것 같아?"])
+
+(define AQ-FUTURE
+  ["앞으로 뭘 하고 싶어?"
+   "마을에서 바꾸고 싶은 게 있어?"
+   "지금 가장 신경 쓰이는 건 뭐야?"
+   "앞으로 어떤 클론이 되고 싶어?"])
+
+(defn auto-pick-question [db cid fat loneliness]
+  (let [;; 관계 질문: 호감도 1위 상대 이름 동적 삽입
+        best-rows (db_query db
+          "SELECT c.name FROM clone_memories m JOIN clones c ON m.target_id=c.id
+           WHERE m.clone_id=? GROUP BY m.target_id ORDER BY SUM(m.weight) DESC LIMIT 1"
+          [cid])
+        best-name (if (> (length best-rows) 0) (get (nth best-rows 0) "name") nil)
+        ;; 상태 기반 카테고리 선택
+        ;; 미래 질문 비중 높임 (자연발생 목표 탐지용)
+        ;; 가중치: 상태2 행동2 자기2 미래4 → 총10
+        r (rand-int 10)
+        bank (cond
+               (< r 2) AQ-STATE
+               (< r 4) AQ-BEHAVIOR
+               (< r 6) AQ-SELF
+               AQ-FUTURE)]
+    (cond
+      ;; 고피로 → 상태 질문 강제
+      (> fat 70)
+        (nth AQ-STATE (rand-int (length AQ-STATE)))
+      ;; 고외로움 + 친한 상대 있음 → 관계 질문
+      (and (> loneliness 70) (not (= best-name nil)))
+        (str best-name "이랑 요즘 어때?")
+      ;; 나머지는 가중치 선택
+      true
+        (nth bank (rand-int (length bank))))))
+
+(defn auto-interview-one [db clone]
+  (let [cid     (get clone "id")
+        cname   (get clone "name")
+        persona (get clone "personality")
+        fat     (fatigue-get db cid)
+        needs   (nth (db_query db "SELECT * FROM clone_needs WHERE clone_id=?" [cid]) 0)
+        loneliness (if (= needs nil) 0 (* 1.0 (get needs "loneliness")))
+        question   (auto-pick-question db cid fat loneliness)
+        idn        (identity-get db cid)
+        top-aff    (db_query db
+                     "SELECT c.name as tname, SUM(m.weight) as score
+                      FROM clone_memories m JOIN clones c ON m.target_id=c.id
+                      WHERE m.clone_id=? GROUP BY m.target_id ORDER BY score DESC LIMIT 1"
+                     [cid])
+        prev       (db_query db
+                     "SELECT detail FROM clone_memories
+                      WHERE clone_id=? AND event_type='interview'
+                      ORDER BY id DESC LIMIT 3" [cid])
+        prev-str   (interview-history-str prev)
+        ctx (str
+              "너는 AI 마을의 클론 " cname "이다.\n"
+              "성격: " persona "\n"
+              "가치관: " (if (= idn nil) "?" (get idn "clone_values")) "\n"
+              "피로도: " (floor fat) "% / 외로움: " (floor loneliness) "%\n"
+              "가장 친한 상대: " (if (> (length top-aff) 0)
+                (str (get (nth top-aff 0) "tname") "(" (get (nth top-aff 0) "score") "점)")
+                "없음") "\n"
+              prev-str
+              "질문: " question "\n\n"
+              "1인칭 한국어로 2문장 이내 솔직하게 대답해라.")
+        answer (ollama-ask ctx)]
+    (if (not (= answer nil))
+      (do
+        (db_insert db "clone_memories" {
+          "clone_id"   cid
+          "target_id"  cid
+          "event_type" "interview"
+          "weight"     2
+          "detail"     (str "Q: " question " / A: " answer)
+          "created_at" (now_iso)
+        })
+        (println (str "  [자동인터뷰] " cname " Q:" question)))
+      (println (str "  [자동인터뷰] " cname " 응답없음 — 건너뜀")))))
+
+(defn auto-interview-tick []
+  (let [clones (clones-list DB)
+        ;; 밀리초 기반 인덱스로 클론 순환 (매 틱마다 다른 클론)
+        idx    (mod (floor (/ (now_ms) 600000)) (length clones))
+        clone  (nth clones idx)]
+    (do
+      (println (str "[자동인터뷰] " (now_iso) " — " (get clone "name")))
+      (auto-interview-one DB clone))))
+
+;; 10분마다 클론 한 명 자동 인터뷰
+(set_interval "auto-interview-tick" 600000)
+
 (define OLLAMA "http://192.168.45.253:11434")
 
 (defn ollama-ask [prompt]
