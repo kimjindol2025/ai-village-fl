@@ -349,7 +349,7 @@
                      [cid])
         prev       (db_query db
                      "SELECT detail FROM clone_memories
-                      WHERE clone_id=? AND event_type='interview'
+                      WHERE clone_id=? AND event_type IN ('interview','monologue')
                       ORDER BY id DESC LIMIT 3" [cid])
         prev-str   (interview-history-str prev)
         work-str   (work-context-str db cid)
@@ -422,10 +422,10 @@
                        FROM clone_memories m JOIN clones c ON m.target_id=c.id
                        WHERE m.clone_id=? GROUP BY m.target_id ORDER BY score DESC LIMIT 3"
                       [id])
-            ;; 이전 인터뷰 기록 (최근 3건)
+            ;; 이전 인터뷰 + 독백 기록 (최근 3건)
             prev-interviews (db_query DB
                       "SELECT detail FROM clone_memories
-                       WHERE clone_id=? AND event_type='interview'
+                       WHERE clone_id=? AND event_type IN ('interview','monologue')
                        ORDER BY id DESC LIMIT 3" [id])
             ;; 일반 최근 기억 (인터뷰 제외)
             recent  (db_query DB
@@ -532,6 +532,109 @@
                     "total" (* (length clones) (length BASELINE-QUESTIONS))}))))
 
 (server_get  "/admin/interview/baseline" "handle-admin-baseline")
+
+;; ── 클론 독백 시스템 (클론이 스스로 Ollama를 찾아감) ──────────────
+
+(defn clone-speak [db clone]
+  (let [cid        (get clone "id")
+        cname      (get clone "name")
+        persona    (get clone "personality")
+        needs      (nth (db_query db "SELECT * FROM clone_needs WHERE clone_id=?" [cid]) 0)
+        loneliness (if (= needs nil) 0 (* 1.0 (get needs "loneliness")))
+        ambition   (if (= needs nil) 0 (* 1.0 (get needs "ambition")))
+        fat        (fatigue-get db cid)
+        ;; 15분 내 독백 있으면 쿨다운
+        cooldown   (get (nth (db_query db
+          "SELECT COUNT(*) as c FROM clone_memories
+           WHERE clone_id=? AND event_type='monologue'
+           AND created_at > datetime('now','-15 minutes')" [cid]) 0) "c")
+        work-done  (db_query db
+          "SELECT detail FROM clone_memories WHERE clone_id=? AND event_type='work_done'
+           AND created_at > datetime('now','-15 minutes') ORDER BY id DESC LIMIT 1" [cid])
+        ignored    (db_query db
+          "SELECT detail FROM clone_memories WHERE clone_id=? AND event_type='was-ignored'
+           AND created_at > datetime('now','-15 minutes') ORDER BY id DESC LIMIT 1" [cid])]
+    (if (> cooldown 0)
+      nil
+      (let [trigger (cond
+                      (> (length work-done) 0) "work"
+                      (> (length ignored) 0)   "ignored"
+                      (> loneliness 78)        "lonely"
+                      (> ambition 85)          "ambition"
+                      nil)]
+        (if (= trigger nil)
+          nil
+          (let [idn     (identity-get db cid)
+                top-aff (db_query db
+                  "SELECT c.name as tname FROM clone_memories m
+                   JOIN clones c ON m.target_id=c.id
+                   WHERE m.clone_id=? GROUP BY m.target_id
+                   ORDER BY SUM(m.weight) DESC LIMIT 1" [cid])
+                work-str  (work-context-str db cid)
+                trig-str  (cond
+                  (= trigger "work")
+                    (str "방금 하루 근무를 마쳤다. " (get (nth work-done 0) "detail"))
+                  (= trigger "ignored")
+                    (str "누군가에게 무시당했다. " (get (nth ignored 0) "detail"))
+                  (= trigger "lonely")
+                    (str "지금 매우 외롭다. 외로움 " (floor loneliness) "%.")
+                  (str "야망이 끓어오른다. 야망 " (floor ambition) "%."))
+                ctx (str
+                      "너는 AI 마을의 클론 " cname "이다.\n"
+                      "성격: " persona "\n"
+                      "가치관: " (if (= idn nil) "?" (get idn "clone_values")) "\n"
+                      "피로도: " (floor fat) "% / 외로움: " (floor loneliness) "%\n"
+                      work-str
+                      "가장 친한 상대: " (if (> (length top-aff) 0)
+                        (get (nth top-aff 0) "tname") "없음") "\n"
+                      "상황: " trig-str "\n\n"
+                      "지금 이 순간 혼자 속으로 떠오르는 말을 1~2문장으로 써라. "
+                      "1인칭 한국어. 솔직하게. 꾸밈없이.")
+                answer (ollama-ask ctx)]
+            (if (not (= answer nil))
+              (do
+                (db_insert db "clone_memories" {
+                  "clone_id"   cid
+                  "target_id"  cid
+                  "event_type" "monologue"
+                  "weight"     3
+                  "detail"     (str "[" trigger "] " answer)
+                  "created_at" (now_iso)
+                })
+                (println (str "  [💭] " cname " (" trigger ") " answer)))
+              nil)))))))
+
+(defn monologue-tick []
+  (let [clones (clones-list DB)]
+    (let [triggered (filter (fn [clone]
+      (let [cid        (get clone "id")
+            needs      (nth (db_query DB "SELECT * FROM clone_needs WHERE clone_id=?" [cid]) 0)
+            loneliness (if (= needs nil) 0 (* 1.0 (get needs "loneliness")))
+            ambition   (if (= needs nil) 0 (* 1.0 (get needs "ambition")))
+            cooldown   (get (nth (db_query DB
+              "SELECT COUNT(*) as c FROM clone_memories
+               WHERE clone_id=? AND event_type='monologue'
+               AND created_at > datetime('now','-15 minutes')" [cid]) 0) "c")
+            work-done  (db_query DB
+              "SELECT 1 FROM clone_memories WHERE clone_id=? AND event_type='work_done'
+               AND created_at > datetime('now','-15 minutes') LIMIT 1" [cid])
+            ignored    (db_query DB
+              "SELECT 1 FROM clone_memories WHERE clone_id=? AND event_type='was-ignored'
+               AND created_at > datetime('now','-15 minutes') LIMIT 1" [cid])]
+        (and (= cooldown 0)
+             (or (> (length work-done) 0)
+                 (> (length ignored) 0)
+                 (> loneliness 78)
+                 (> ambition 85)))))
+      clones)]
+      (if (> (length triggered) 0)
+        (do
+          (println (str "[독백] " (now_iso) " — " (get (nth triggered 0) "name") " 말하기 시작"))
+          (clone-speak DB (nth triggered 0)))
+        (println (str "[독백] " (now_iso) " — 트리거 없음"))))))
+
+;; 2분마다 독백 체크
+(set_interval "monologue-tick" 120000)
 
 ;; ── 직업/근무 핸들러 ──────────────────────────────────
 

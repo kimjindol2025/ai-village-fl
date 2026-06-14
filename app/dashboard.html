@@ -793,7 +793,7 @@ async function loadInterviewFeed() {
   results.forEach(res => {
     if (res.status !== 'fulfilled') return;
     const {clone, mems} = res.value;
-    mems.filter(m => m.event_type === 'interview' || m.event_type === 'work_done')
+    mems.filter(m => ['interview','monologue','work_done'].includes(m.event_type))
       .forEach(m => all.push({...m, clone}));
   });
   all.sort((a,b) => new Date(b.created_at) - new Date(a.created_at));
@@ -802,21 +802,30 @@ async function loadInterviewFeed() {
   document.getElementById('interview-feed').innerHTML = top.length === 0
     ? '<span class="c-muted-xs">인터뷰 기록 없음</span>'
     : top.map(m => {
+      const isMono = m.event_type === 'monologue';
       const isWork = m.event_type === 'work_done';
       const detail = m.detail || '';
       let q = '', a = detail;
-      if (detail.startsWith('Q:')) {
+      // 독백: "[trigger] 내용" 형식
+      if (isMono && detail.startsWith('[')) {
+        const end = detail.indexOf('] ');
+        if (end > -1) { q = detail.slice(1, end); a = detail.slice(end+2); }
+      } else if (detail.startsWith('Q:')) {
         const sep = detail.indexOf(' / A:');
         if (sep > -1) { q = detail.slice(2, sep).trim(); a = detail.slice(sep+5).trim(); }
       }
-      return `<div class="iv-item" style="border-left-color:${isWork?'#22c55e':'#6366f1'}">
+      const borderColor = isMono ? '#f59e0b' : isWork ? '#22c55e' : '#6366f1';
+      const typeLabel = isMono ? `<span style="font-size:10px;color:#f59e0b">💭 독백</span>` :
+                        isWork ? `<span class="job-badge">퇴근</span>` : '';
+      const trigLabel = isMono && q ? `<span style="font-size:10px;color:var(--muted);margin-left:4px">${q}</span>` : '';
+      return `<div class="iv-item" style="border-left-color:${borderColor}">
         <div class="iv-head">
           <span class="persona-badge p-${m.clone.personality} badge-xs">${PERSONA_SHORT[m.clone.personality]||''}</span>
           <span class="fw-600" style="font-size:12px">${m.clone.name}</span>
-          ${isWork ? '<span class="job-badge">퇴근</span>' : ''}
+          ${typeLabel}${trigLabel}
           <span class="iv-time">${timeAgo(m.created_at)}</span>
         </div>
-        ${q ? `<div class="iv-q">Q. ${q}</div>` : ''}
+        ${!isMono && q ? `<div class="iv-q">Q. ${q}</div>` : ''}
         <div class="iv-a">${a}</div>
       </div>`;
     }).join('');
