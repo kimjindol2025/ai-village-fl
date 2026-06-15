@@ -113,6 +113,20 @@
 (defn handle-relationships [req]
   (server_json {"relationships" (memory-relationships-all DB)}))
 
+;; ── /network — 사회 구조 거울 (저장 아님, 매 호출 계산) ──
+;; 집계는 전부 SQL에 위임 (FL은 sort/reduce 빈약). self-edge는 clone_id<>target_id로 제외.
+(defn handle-network [req]
+  (let [hubs (db_query DB "SELECT c.name name, c.personality persona, COUNT(m.id) recv FROM clones c LEFT JOIN messages m ON m.to_id = c.id GROUP BY c.id ORDER BY recv DESC" [])
+        ineq (db_query DB "WITH r AS (SELECT COUNT(m.id) recv FROM clones c LEFT JOIN messages m ON m.to_id = c.id GROUP BY c.id), o AS (SELECT recv, ROW_NUMBER() OVER (ORDER BY recv) rn FROM r) SELECT ROUND((SELECT SUM(recv) FROM (SELECT recv FROM r ORDER BY recv DESC LIMIT 3)) * 100.0 / SUM(recv), 1) top3_pct, ROUND(2.0 * SUM(rn * recv) / ((SELECT COUNT(*) FROM o) * SUM(recv)) - ((SELECT COUNT(*) FROM o) + 1.0) / (SELECT COUNT(*) FROM o), 3) gini, SUM(recv) total FROM o" [])
+        isolated (db_query DB "SELECT c.name name, COUNT(m.id) recv FROM clones c LEFT JOIN messages m ON m.to_id = c.id GROUP BY c.id HAVING COUNT(m.id) * 1.0 < 0.3 * ((SELECT COUNT(*) FROM messages WHERE to_id IS NOT NULL) * 1.0 / (SELECT COUNT(*) FROM clones)) ORDER BY recv ASC" [])
+        tops (db_query DB "SELECT a.name f, b.name t, SUM(cm.weight) w FROM clone_memories cm JOIN clones a ON a.id = cm.clone_id JOIN clones b ON b.id = cm.target_id WHERE cm.clone_id <> cm.target_id GROUP BY cm.clone_id, cm.target_id ORDER BY w DESC LIMIT 5" [])
+        negs (db_query DB "SELECT a.name f, b.name t, SUM(cm.weight) w FROM clone_memories cm JOIN clones a ON a.id = cm.clone_id JOIN clones b ON b.id = cm.target_id WHERE cm.clone_id <> cm.target_id GROUP BY cm.clone_id, cm.target_id HAVING SUM(cm.weight) < 0 ORDER BY w ASC LIMIT 5" [])]
+    (server_json {"hubs" hubs
+                  "inequality" (if (> (length ineq) 0) (nth ineq 0) {})
+                  "isolated" isolated
+                  "top_pairs" tops
+                  "negative_pairs" negs})))
+
 (defn handle-memories [req]
   (let [id (server_req_param req "id")]
     (server_json {"memories" (memory-recent DB id 20)})))
@@ -273,6 +287,7 @@
 (server_get  "/sent/:id"        "handle-sent")
 (server_get  "/needs"           "handle-needs")
 (server_get  "/relationships"   "handle-relationships")
+(server_get  "/network"         "handle-network")
 (server_get  "/memories/:id"    "handle-memories")
 (server_get  "/identity"        "handle-identity")
 (server_get  "/clone-detail/:id" "handle-clone-detail-full")

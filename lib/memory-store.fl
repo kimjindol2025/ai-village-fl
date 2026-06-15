@@ -16,14 +16,17 @@
       ON clone_memories(clone_id, target_id)")))
 
 (defn memory-add [db clone-id target-id event-type weight detail]
-  (db_insert db "clone_memories" {
-    "clone_id"   clone-id
-    "target_id"  target-id
-    "event_type" event-type
-    "weight"     weight
-    "detail"     detail
-    "created_at" (now_iso)
-  }))
+  ;; self-edge 차단: 클론이 자기 자신에 대한 기억은 남기지 않음 (거울이 발견한 버그)
+  (if (= clone-id target-id)
+    nil
+    (db_insert db "clone_memories" {
+      "clone_id"   clone-id
+      "target_id"  target-id
+      "event_type" event-type
+      "weight"     weight
+      "detail"     detail
+      "created_at" (now_iso)
+    })))
 
 (defn memory-affinity [db clone-id target-id]
   ;; 특정 대상에 대한 누적 호감도
