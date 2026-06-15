@@ -115,11 +115,12 @@
 
 ;; 분화도(individuation): 같은 persona 클론이 얼마나 다른 존재가 됐나 (북극성 지표)
 ;; 행동벡터 = 채널선호(phone/email/sns 비율). 같은-persona 거리↑ + 응집비 유지 = 건강한 분화.
-(define div-prof "WITH prof AS (SELECT c.id id, c.personality persona, COALESCE(SUM(CASE WHEN m.channel='phone' THEN 1 ELSE 0 END)*1.0/NULLIF(COUNT(m.id),0),0) phone, COALESCE(SUM(CASE WHEN m.channel='email' THEN 1 ELSE 0 END)*1.0/NULLIF(COUNT(m.id),0),0) email, COALESCE(SUM(CASE WHEN m.channel='sns' THEN 1 ELSE 0 END)*1.0/NULLIF(COUNT(m.id),0),0) sns FROM clones c LEFT JOIN messages m ON m.from_id=c.id GROUP BY c.id)")
+(define div-prof "WITH prof AS (SELECT c.id id, c.personality persona, COALESCE(SUM(CASE WHEN m.channel='phone' THEN 1 ELSE 0 END)*1.0/NULLIF(COUNT(m.id),0),0) phone, COALESCE(SUM(CASE WHEN m.channel='email' THEN 1 ELSE 0 END)*1.0/NULLIF(COUNT(m.id),0),0) email, COALESCE(SUM(CASE WHEN m.channel='sns' THEN 1 ELSE 0 END)*1.0/NULLIF(COUNT(m.id),0),0) sns, COALESCE((SELECT MAX(tw)*1.0/SUM(tw) FROM (SELECT SUM(weight) tw FROM clone_memories WHERE clone_id=c.id AND clone_id<>target_id GROUP BY target_id) WHERE tw>0),0) concen FROM clones c LEFT JOIN messages m ON m.from_id=c.id GROUP BY c.id)")
 (defn vec-ch-dist [r]
-  (sqrt (+ (+ (pow (- (get r "ap") (get r "bp")) 2)
-              (pow (- (get r "ae") (get r "be")) 2))
-           (pow (- (get r "asns") (get r "bsns")) 2))))
+  (sqrt (+ (+ (+ (pow (- (get r "ap") (get r "bp")) 2)
+                 (pow (- (get r "ae") (get r "be")) 2))
+              (pow (- (get r "asns") (get r "bsns")) 2))
+           (pow (- (get r "ac") (get r "bc")) 2))))
 (defn avg-list [nums]
   (if (= (length nums) 0) 0 (/ (apply + nums) (length nums))))
 
@@ -131,8 +132,8 @@
         isolated (db_query DB "SELECT c.name name, COUNT(m.id) recv FROM clones c LEFT JOIN messages m ON m.to_id = c.id GROUP BY c.id HAVING COUNT(m.id) * 1.0 < 0.3 * ((SELECT COUNT(*) FROM messages WHERE to_id IS NOT NULL) * 1.0 / (SELECT COUNT(*) FROM clones)) ORDER BY recv ASC" [])
         tops (db_query DB "SELECT a.name f, b.name t, SUM(cm.weight) w FROM clone_memories cm JOIN clones a ON a.id = cm.clone_id JOIN clones b ON b.id = cm.target_id WHERE cm.clone_id <> cm.target_id GROUP BY cm.clone_id, cm.target_id ORDER BY w DESC LIMIT 5" [])
         negs (db_query DB "SELECT a.name f, b.name t, SUM(cm.weight) w FROM clone_memories cm JOIN clones a ON a.id = cm.clone_id JOIN clones b ON b.id = cm.target_id WHERE cm.clone_id <> cm.target_id GROUP BY cm.clone_id, cm.target_id HAVING SUM(cm.weight) < 0 ORDER BY w ASC LIMIT 5" [])
-        same (db_query DB (str div-prof " SELECT a.persona persona, a.id aid, b.id bid, a.phone ap, a.email ae, a.sns asns, b.phone bp, b.email be, b.sns bsns FROM prof a JOIN prof b ON a.persona = b.persona AND a.id < b.id") [])
-        diff (db_query DB (str div-prof " SELECT a.phone ap, a.email ae, a.sns asns, b.phone bp, b.email be, b.sns bsns FROM prof a JOIN prof b ON a.persona <> b.persona AND a.id < b.id") [])
+        same (db_query DB (str div-prof " SELECT a.persona persona, a.id aid, b.id bid, a.phone ap, a.email ae, a.sns asns, a.concen ac, b.phone bp, b.email be, b.sns bsns, b.concen bc FROM prof a JOIN prof b ON a.persona = b.persona AND a.id < b.id") [])
+        diff (db_query DB (str div-prof " SELECT a.phone ap, a.email ae, a.sns asns, a.concen ac, b.phone bp, b.email be, b.sns bsns, b.concen bc FROM prof a JOIN prof b ON a.persona <> b.persona AND a.id < b.id") [])
         sa   (avg-list (map (fn [r] (vec-ch-dist r)) same))
         da   (avg-list (map (fn [r] (vec-ch-dist r)) diff))]
     (server_json {"hubs" hubs
