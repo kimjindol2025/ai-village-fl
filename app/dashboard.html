@@ -164,6 +164,20 @@
   .log-line .act-email { color: #93c5fd; }
   .log-line .act-reply { color: #6ee7b7; }
 
+  /* 쇼핑 */
+  .shop-row { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--border); font-size: 12px; }
+  .shop-row:last-child { border-bottom: none; }
+  .shop-buyer { width: 56px; font-weight: 700; flex-shrink: 0; }
+  .shop-badge { border-radius: 4px; padding: 1px 5px; font-size: 10px; font-weight: 700; flex-shrink: 0; }
+  .shop-badge.mall { background: rgba(99,102,241,.15); color: #818cf8; }
+  .shop-badge.dept { background: rgba(245,158,11,.15); color: #f59e0b; }
+  .shop-item { flex: 1; color: var(--muted); }
+  .shop-price { font-weight: 700; color: #f59e0b; flex-shrink: 0; }
+  .shop-stat { flex: 1; background: var(--border); border-radius: 6px; padding: 6px 10px; text-align: center; font-size: 11px; }
+  .shop-stat-label { font-weight: 700; margin-bottom: 2px; }
+  .shop-stat-cnt { font-size: 14px; font-weight: 800; margin: 1px 0; }
+  .shop-stat-total { color: var(--muted); font-size: 11px; }
+
   /* 피로도 바 */
   .fatigue-row { display: flex; align-items: center; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--border); }
   .fatigue-row:last-child { border-bottom: none; }
@@ -561,11 +575,60 @@
     </div>
   </div>
 
+  <!-- 쇼핑 -->
+  <div class="section">
+    <div class="section-title">🛍 쇼핑 <span class="cnt" id="shop-cnt">0건</span></div>
+    <div class="section-body sb-460">
+      <!-- 구매 통계 -->
+      <div style="display:flex;gap:8px;margin-bottom:10px" id="shop-stats"></div>
+      <!-- 최근 구매 -->
+      <div style="font-size:10px;color:var(--muted);margin-bottom:4px">최근 구매</div>
+      <div id="shop-log" style="margin-bottom:12px"></div>
+      <!-- 상점 카탈로그 (접기 가능) -->
+      <div style="font-size:10px;color:var(--muted);cursor:pointer;user-select:none;margin-bottom:4px"
+           onclick="this.nextElementSibling.style.display=this.nextElementSibling.style.display==='none'?'flex':'none';this.textContent=this.nextElementSibling.style.display==='none'?'▶ 상품 카탈로그 보기':'▼ 상품 카탈로그 숨기기'">
+        ▶ 상품 카탈로그 보기
+      </div>
+      <div style="display:none;gap:10px">
+        <div style="flex:1;background:var(--border);border-radius:8px;padding:8px 10px">
+          <div style="font-size:11px;font-weight:700;color:#6366f1;margin-bottom:6px">🏪 쇼핑몰</div>
+          <div id="shop-mall-items"></div>
+        </div>
+        <div style="flex:1;background:var(--border);border-radius:8px;padding:8px 10px">
+          <div style="font-size:11px;font-weight:700;color:#f59e0b;margin-bottom:6px">🏬 백화점</div>
+          <div id="shop-dept-items"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 감정 어휘 관계 -->
+  <div class="section">
+    <div class="section-title">💬 감정 어휘 관계 <span class="cnt" id="vocab-cnt">0</span></div>
+    <div class="section-body">
+      <div style="font-size:10px;color:var(--muted);margin-bottom:8px">메시지당 +0.1 · 긍정단어 +0.01 · 부정단어 −0.1</div>
+      <div id="vocab-relations"></div>
+    </div>
+  </div>
+
   <!-- 존재성 -->
   <div class="section full-feed">
     <div class="section-title">🧬 클론 존재성 — 너는 누구다</div>
     <div class="section-body sb-460">
       <div class="identity-grid" id="identity-grid"></div>
+    </div>
+  </div>
+
+  <!-- 학교 -->
+  <div class="section">
+    <div class="section-title">🏫 학교 — Stage 1→2→3 커리큘럼 <span class="cnt" id="school-cnt"></span></div>
+    <div class="section-body sb-460">
+      <div id="school-curriculum" style="margin-bottom:8px;font-size:10px;color:var(--muted)"></div>
+      <div id="school-stats"></div>
+      <div style="margin-top:10px;font-size:10px;color:var(--muted)">시험 결과</div>
+      <div id="school-exam-summary"></div>
+      <div style="margin-top:8px;font-size:10px;color:var(--muted)">최근 퀴즈</div>
+      <div id="school-recent"></div>
     </div>
   </div>
 
@@ -1275,6 +1338,133 @@ async function manualTick() {
 }
 
 // ── 전체 갱신 ────────────────────────────────────────
+async function loadShop() {
+  const d = await fetch(API + '/shop').then(r=>r.json()).catch(()=>({recent:[],stats:[],mall:[],dept:[]}));
+  const recent = d.recent || [];
+  const stats  = d.stats  || [];
+  const mall   = d.mall   || [];
+  const dept   = d.dept   || [];
+
+  // 총 건수
+  const newStats = stats.filter(s=>s.place==='쇼핑몰'||s.place==='백화점');
+  const newCnt = newStats.reduce((a,s)=>a+s.cnt,0);
+  document.getElementById('shop-cnt').textContent = fmtNum(newCnt) + '건';
+
+  // 카탈로그 (접힌 상태로 있음)
+  const itemHtml = items => items.map(i =>
+    `<div class="log-line"><span>${i.emoji} ${i.name}</span><span class="shop-price" style="float:right">${fmtNum(i.price)}원</span></div>`
+  ).join('');
+  document.getElementById('shop-mall-items').innerHTML = itemHtml(mall) || '<div class="c-muted-xs">없음</div>';
+  document.getElementById('shop-dept-items').innerHTML = itemHtml(dept) || '<div class="c-muted-xs">없음</div>';
+
+  // 통계
+  document.getElementById('shop-stats').innerHTML = newStats.length
+    ? newStats.map(s => {
+        const isMall = s.place==='쇼핑몰';
+        return `<div class="shop-stat">
+          <div class="shop-stat-label" style="color:${isMall?'#818cf8':'#f59e0b'}">${s.place}</div>
+          <div class="shop-stat-cnt">${s.cnt}건</div>
+          <div class="shop-stat-total">${fmtNum(Math.round(s.total))}원 소비</div>
+        </div>`;
+      }).join('')
+    : '<div class="c-muted-xs">아직 구매 없음</div>';
+
+  // 최근 구매
+  const newRecent = recent.filter(r=>r.place==='쇼핑몰'||r.place==='백화점');
+  document.getElementById('shop-log').innerHTML = newRecent.length
+    ? newRecent.slice(0,15).map(r => {
+        const isMall = r.place==='쇼핑몰';
+        const buyer = (r.name||'').replace('클론_','');
+        return `<div class="shop-row">
+          <span class="shop-buyer">${buyer}</span>
+          <span class="shop-badge ${isMall?'mall':'dept'}">${r.place}</span>
+          <span class="shop-item">${r.item}</span>
+          <span class="shop-price">-${fmtNum(r.amount)}원</span>
+        </div>`;
+      }).join('')
+    : '<div class="c-muted-xs">아직 구매 없음 (틱 대기중)</div>';
+}
+
+async function loadVocabRelations() {
+  const d = await fetch(API + '/vocab-relations').then(r=>r.json()).catch(()=>({relations:[]}));
+  const rels = d.relations || [];
+  document.getElementById('vocab-cnt').textContent = rels.length;
+  const el = document.getElementById('vocab-relations');
+  if (!rels.length) { el.innerHTML = '<div class="c-muted-xs">아직 데이터 없음</div>'; return; }
+  const max = rels[0]?.score || 1;
+  el.innerHTML = rels.slice(0,15).map(r => {
+    const pct = Math.min(100, (r.score / max) * 100).toFixed(0);
+    const color = r.score >= 0.1 ? '#22c55e' : '#ef4444';
+    const sign = r.score >= 0 ? '+' : '';
+    return `<div style="display:flex;align-items:center;gap:8px;margin-bottom:5px;font-size:12px">
+      <span style="width:110px;color:var(--muted);text-align:right;flex-shrink:0">${r.f}</span>
+      <span style="color:var(--muted)">→</span>
+      <span style="width:110px;flex-shrink:0">${r.t}</span>
+      <div style="flex:1;background:var(--border);border-radius:3px;height:5px">
+        <div style="width:${pct}%;background:${color};height:5px;border-radius:3px"></div>
+      </div>
+      <span style="width:38px;text-align:right;color:${color};font-weight:600;font-size:11px">${sign}${r.score}</span>
+    </div>`;
+  }).join('');
+}
+
+async function loadSchool() {
+  const r = await fetch(API + '/school').then(r=>r.json()).catch(()=>({stats:[],recent:[],curriculum:[]}));
+  const stats = r.stats || [];
+  const recent = r.recent || [];
+  const cur = r.curriculum || [];
+  const STAGE_LABEL = {1:'S1:문자', 21:'S2A:업무', 22:'S2B:사회성', 3:'S3:문장', 99:'졸업'};
+  // 커리큘럼 요약
+  const curInfo = cur.map(c=>`${STAGE_LABEL[c.stage]||'S'+c.stage}:${c.total}항목`).join(' → ');
+  document.getElementById('school-curriculum').textContent = curInfo;
+  const totalGrad = stats.reduce((s,c)=>s+(c.graduated||0),0);
+  document.getElementById('school-cnt').textContent = `졸업항목 ${totalGrad}개`;
+  document.getElementById('school-stats').innerHTML = stats.map(c => {
+    const stageLabel = STAGE_LABEL[c.current_stage] || (c.current_stage >= 99 ? '졸업' : `Stage${c.current_stage}`);
+    const m = (c.cur_mastery||0).toFixed(1);
+    const barW = Math.min(80, Math.round(c.cur_mastery||0));
+    const stageBadge = c.current_stage===1 ? 'dept' : (c.current_stage>=99 ? 'mall' : 'store');
+    return `<div class="shop-row">
+      <span class="shop-buyer">${c.name}</span>
+      <span class="shop-badge ${stageBadge}">${stageLabel}</span>
+      <span class="shop-item">🎓${c.graduated||0} 📖${c.active||0}</span>
+      <span class="shop-price">
+        <span style="display:inline-block;width:${barW}px;height:5px;background:#4a9eff;border-radius:2px;vertical-align:middle;margin-right:3px"></span>${m}%
+      </span>
+    </div>`;
+  }).join('');
+  const TYPE_ICON = {'char':'🔤','word-work':'💼','word-social':'💬','sentence':'📄'};
+  // 시험 요약 (클론별 Stage 점수)
+  const summary = r.summary || [];
+  document.getElementById('school-exam-summary').innerHTML = summary.length === 0
+    ? `<div style="color:var(--muted);font-size:11px">아직 시험 없음 — Stage 졸업 시 자동 발동</div>`
+    : summary.map(s => {
+        const s1  = s.s1  != null ? `S1:${s.s1}점` : '';
+        const s21 = s.s21 != null ? `2A:${s.s21}점` : '';
+        const s22 = s.s22 != null ? `2B:${s.s22}점` : '';
+        const s3  = s.s3  != null ? `S3:${s.s3}점` : '';
+        const scores = [s1,s21,s22,s3].filter(Boolean).join(' ');
+        const best = Math.max(s.s1||0, s.s21||0, s.s22||0, s.s3||0);
+        const col = best >= 90 ? '#4aff8e' : best >= 70 ? '#7eb8ff' : 'var(--muted)';
+        return `<div class="shop-row">
+          <span class="shop-buyer">${s.name}</span>
+          <span style="color:${col};font-size:11px">${scores || '미응시'}</span>
+          <span style="color:var(--muted);font-size:10px">${s.exams_taken}회 응시</span>
+        </div>`;
+      }).join('');
+  document.getElementById('school-recent').innerHTML = recent.slice(0,12).map(row => {
+    const icon = row.graduated ? '🎓' : TYPE_ICON[row.item_type]||'📚';
+    const col = row.graduated ? '#4aff8e' : (row.mastery >= 70 ? '#7eb8ff' : 'var(--muted)');
+    const stageTag = STAGE_LABEL[row.stage] || `S${row.stage}`;
+    return `<div class="log-line">
+      <b>${row.name}</b>
+      <span style="color:var(--muted)">${stageTag}</span>
+      <span style="color:${col}">${icon} ${row.content}</span>
+      <span style="color:var(--muted)">${row.quiz_count}회 ${row.mastery}%</span>
+    </div>`;
+  }).join('');
+}
+
 async function refreshAll() {
   const dot = document.getElementById('refresh-dot');
   dot.classList.add('spin');
@@ -1291,6 +1481,9 @@ async function refreshAll() {
     loadSnsLog(),
     loadMsgFeed(),
     loadInterviewFeed(),
+    loadVocabRelations(),
+    loadShop(),
+    loadSchool(),
   ]);
   dot.classList.remove('spin');
 }

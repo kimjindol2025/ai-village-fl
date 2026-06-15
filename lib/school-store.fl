@@ -1,0 +1,407 @@
+;; school-store.fl v3.1 — mastery_recent 기반 졸업
+;; 졸업 조건: mastery_recent >= 90% AND quiz_count >= 10
+;; mastery_recent = EMA α=0.1 (최근 ~10회 창)
+;; → 누구든 충분히 반복하면 졸업 가능 (속도 차이만 존재)
+
+;; ── 테이블 ───────────────────────────────────────────
+
+(defn school-ensure-table [db]
+  ;; 구 스키마(word 컬럼 기반) 감지 → DROP
+  (let [cols     (db_query db "PRAGMA table_info(school_log)" [])
+        has-word (> (length (filter (fn [c] (= (get c "name") "word")) cols)) 0)]
+    (if has-word
+      (do
+        (db_exec db "DROP TABLE IF EXISTS school_log" [])
+        (println "[학교] 구 스키마 제거 → v3 재생성"))
+      nil))
+  (db_exec db "CREATE TABLE IF NOT EXISTS school_curriculum (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    stage      INTEGER NOT NULL,
+    item_type  TEXT NOT NULL,
+    content    TEXT NOT NULL,
+    answer     TEXT NOT NULL,
+    difficulty INTEGER DEFAULT 1
+  )" [])
+  (db_exec db "CREATE TABLE IF NOT EXISTS school_log (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    clone_id        INTEGER NOT NULL,
+    curriculum_id   INTEGER NOT NULL,
+    stage           INTEGER NOT NULL,
+    quiz_count      INTEGER DEFAULT 0,
+    correct         INTEGER DEFAULT 0,
+    wrong           INTEGER DEFAULT 0,
+    mastery         REAL DEFAULT 0,
+    mastery_recent  REAL DEFAULT 0,
+    graduated       INTEGER DEFAULT 0,
+    graduated_at    TEXT,
+    last_quiz_at    TEXT,
+    UNIQUE(clone_id, curriculum_id)
+  )" [])
+  ;; 기존 테이블에 mastery_recent 컬럼 없으면 추가 (마이그레이션)
+  (let [cols      (db_query db "PRAGMA table_info(school_log)" [])
+        has-recent (> (length (filter (fn [c] (= (get c "name") "mastery_recent")) cols)) 0)]
+    (if has-recent nil
+      (do
+        (db_exec db "ALTER TABLE school_log ADD COLUMN mastery_recent REAL DEFAULT 0" [])
+        ;; 기존 데이터: 누적 mastery를 recent 초기값으로
+        (db_exec db "UPDATE school_log SET mastery_recent = mastery WHERE mastery_recent = 0 AND mastery > 0" [])
+        (println "[학교] mastery_recent 컬럼 추가 완료"))))
+  (db_exec db "CREATE INDEX IF NOT EXISTS idx_sl_clone ON school_log(clone_id, stage, graduated)" []))
+
+;; ── 커리큘럼 시드 ─────────────────────────────────────
+
+(defn school-seed [db]
+  ;; 구 Stage 2(감정어휘)가 있으면 → Stage 21(업무)/22(사회성)으로 교체
+  ;; Stage 21/22 없으면 삽입 (구 Stage 2 감정어휘 있으면 삭제 후 교체)
+  (let [has21 (* 1 (get (nth (db_query db "SELECT COUNT(*) as c FROM school_curriculum WHERE stage=21" []) 0) "c"))]
+    (if (= has21 0)
+      (do
+        (db_exec db "DELETE FROM school_log WHERE stage=2" [])
+        (db_exec db "DELETE FROM school_curriculum WHERE stage=2" [])
+        (println "[학교] Stage 21/22 시드 시작")
+        ;; Stage 21: 업무 어휘 100개
+        (map (fn [w]
+          (db_insert db "school_curriculum"
+            {"stage" 21 "item_type" "word-work" "content" w "answer" w "difficulty" 1}))
+          ["작업" "완료" "보고" "공유" "확인" "요청" "분석" "데이터" "결과" "파일"
+           "오류" "수정" "테스트" "배포" "메일" "회의" "회신" "전달" "공지" "안내"
+           "답변" "문의" "일정" "기한" "진행" "지연" "취소" "변경" "확정" "검토"
+           "승인" "반려" "검수" "점검" "협조" "지원" "담당" "배정" "인계" "작성"
+           "제출" "등록" "삭제" "이동" "복사" "수신" "발신" "참조" "첨부" "회사"
+           "부서" "팀장" "동료" "직급" "업무" "프로젝트" "보안" "서버" "시스템"
+           "네트워크" "데이터베이스" "코드" "버그" "패치" "업데이트" "버전" "릴리즈"
+           "스케줄" "마감" "목표" "계획" "실적" "성과" "개선" "최적화" "기능" "설계"
+           "구현" "통합" "연동" "문서" "명세" "요구사항" "정리" "검색" "분류"
+           "백업" "복구" "로그" "모니터링" "알림" "대시보드" "리포트" "통계"
+           "예측" "시작" "종료" "완성" "마무리" "실행"])
+        ;; Stage 22: 사회성 어휘 50개 (긍정 35 + 부정 15)
+        (map (fn [w]
+          (db_insert db "school_curriculum"
+            {"stage" 22 "item_type" "word-social" "content" w "answer" w "difficulty" 1}))
+          ["고마워" "감사해" "축하해" "반가워" "응원해" "잘했어" "대단해" "화이팅" "수고해"
+           "최고야" "기대돼" "힘내" "멋있어" "존중해" "칭찬해" "격려해" "좋아해" "설레"
+           "따뜻해" "공감해" "믿어" "훌륭해" "도와줄게" "함께해" "소중해" "든든해"
+           "가능해" "진심이야" "성장했어" "뿌듯해" "보고싶어" "의미있어" "위로해"
+           "이해해" "친절해"])
+        (map (fn [w]
+          (db_insert db "school_curriculum"
+            {"stage" 22 "item_type" "word-social" "content" w "answer" w "difficulty" 2}))
+          ["싫어" "짜증나" "화나" "실망이야" "힘들어" "불편해" "상처받았어"
+           "걱정돼" "불안해" "무시해" "배신이야" "억울해" "지쳐" "차갑네" "거부해"])
+        (println "[학교] Stage 21(업무100) + Stage 22(사회성50) 시드 완료"))
+      nil))
+  (let [cnt (* 1 (get (nth (db_query db "SELECT COUNT(*) as c FROM school_curriculum" []) 0) "c"))]
+    (if (> cnt 0)
+      (println (str "[학교] 커리큘럼 " cnt "항목 로드됨"))
+      (do
+        ;; Stage 1: 문자 (한글 14 + 영문 26 + 숫자 10 = 50개)
+        (map (fn [ch]
+          (db_insert db "school_curriculum"
+            {"stage" 1 "item_type" "char" "content" ch "answer" ch "difficulty" 1}))
+          ["가" "나" "다" "라" "마" "바" "사" "아" "자" "차" "카" "타" "파" "하"
+           "A" "B" "C" "D" "E" "F" "G" "H" "I" "J" "K" "L" "M"
+           "N" "O" "P" "Q" "R" "S" "T" "U" "V" "W" "X" "Y" "Z"
+           "0" "1" "2" "3" "4" "5" "6" "7" "8" "9"])
+
+        ;; Stage 3: 문장 200개 (업무 80 + 감정/소통 60 + 일상/안부 60)
+        (map (fn [s]
+          (db_insert db "school_curriculum"
+            {"stage" 3 "item_type" "sentence" "content" s "answer" s "difficulty" 2}))
+          ["작업을 완료했습니다." "데이터를 분석했습니다." "결과를 공유드립니다."
+           "문제가 발생했습니다." "확인 부탁드립니다." "보고서를 작성했습니다."
+           "회의를 진행했습니다." "자료를 정리했습니다." "검토를 완료했습니다."
+           "피드백을 받았습니다." "수정을 완료했습니다." "제출했습니다."
+           "승인을 요청드립니다." "진행 상황을 보고합니다." "일정이 변경됐습니다."
+           "작업이 지연됐습니다." "오류를 수정했습니다." "시스템을 점검했습니다."
+           "업무를 인계했습니다." "결과물을 전달했습니다." "프로젝트가 완료됐습니다."
+           "기한을 확인했습니다." "예산을 검토했습니다." "팀과 논의했습니다."
+           "계획을 수립했습니다." "목표를 설정했습니다." "성과를 측정했습니다."
+           "문서를 업데이트했습니다." "버그를 발견했습니다." "테스트를 진행했습니다."
+           "배포를 완료했습니다." "서버를 재시작했습니다." "데이터를 백업했습니다."
+           "로그를 확인했습니다." "알림을 발송했습니다." "사용자 피드백을 수집했습니다."
+           "기능을 개선했습니다." "코드를 리뷰했습니다." "설계를 완성했습니다."
+           "요구사항을 정리했습니다." "일정을 조율했습니다." "담당자에게 전달했습니다."
+           "우선순위를 정했습니다." "진행률이 80%입니다." "내일까지 완료하겠습니다."
+           "검토 후 회신드리겠습니다." "확인 후 연락드리겠습니다." "최선을 다하겠습니다."
+           "문제없이 진행됩니다." "순조롭게 진행 중입니다."
+           "추가 요청이 있으시면 알려주세요." "질문이 있으면 언제든지 연락하세요."
+           "지원이 필요하면 말씀해주세요." "의견을 공유해주세요."
+           "검토해주시면 감사하겠습니다." "승인해주시면 진행하겠습니다."
+           "공지사항을 전달합니다." "중요한 사항이 있습니다." "긴급 공지입니다."
+           "주의사항을 안내합니다." "수고하셨습니다." "고생 많으셨습니다."
+           "잘 부탁드립니다." "협조 부탁드립니다." "참여해주셔서 감사합니다."
+           "노력해주셔서 감사합니다." "도움 주셔서 감사합니다."
+           "시간 내주셔서 감사합니다." "함께해주셔서 감사합니다."
+           "적극적으로 참여했습니다." "성실하게 임했습니다." "열심히 노력했습니다."
+           "최선을 다했습니다." "다음에 더 잘하겠습니다." "개선의 여지가 있습니다."
+           "발전이 필요합니다." "변화가 필요합니다." "새로운 방향을 모색합니다."
+           "기분이 좋습니다." "기쁩니다." "감사한 마음입니다." "설레는 마음입니다."
+           "긴장됩니다." "걱정됩니다." "힘듭니다." "지쳤습니다." "즐겁습니다."
+           "만족합니다." "실망했습니다." "속상합니다." "화가 납니다." "억울합니다."
+           "두렵습니다." "불안합니다." "외롭습니다." "행복합니다." "뿌듯합니다."
+           "자랑스럽습니다." "당신이 고맙습니다." "서로 이해해야 합니다."
+           "함께 해결합시다." "대화가 필요합니다." "의견을 들어보고 싶습니다."
+           "서로 존중합시다." "마음을 나눕시다." "솔직하게 말씀드립니다."
+           "도움이 필요합니다." "지원을 요청합니다." "이해해주세요." "배려해주세요."
+           "믿어주세요." "기다려주세요." "응원해주세요." "함께해주세요."
+           "위로가 됩니다." "힘이 됩니다." "동기부여가 됩니다." "영감을 받았습니다."
+           "감동받았습니다." "깊이 공감합니다." "진심으로 감사합니다."
+           "마음이 따뜻해집니다." "큰 도움이 됐습니다." "많이 배웠습니다."
+           "성장했습니다." "발전했습니다." "더 노력하겠습니다." "개선하겠습니다."
+           "반성합니다." "사과드립니다." "용서해주세요." "다시는 그러지 않겠습니다."
+           "약속합니다." "믿어도 됩니다." "신뢰할 수 있습니다." "책임지겠습니다."
+           "포기하지 않겠습니다." "계속 노력하겠습니다."
+           "잘 지내고 있습니다." "건강하게 지내고 있습니다." "잘 있습니다."
+           "바쁘게 지내고 있습니다." "오늘 하루도 수고하셨습니다."
+           "좋은 하루 보내세요." "편안한 밤 되세요." "주말 잘 보내세요."
+           "다음에 또 연락드리겠습니다." "연락 주셔서 감사합니다."
+           "오래간만입니다." "반갑습니다." "처음 뵙겠습니다." "앞으로 잘 지내봐요."
+           "좋은 만남이었습니다." "즐거운 시간이었습니다." "또 만나요."
+           "다음에 또 이야기해요." "언제든지 연락하세요."
+           "오늘 날씨가 좋습니다." "시간이 빠릅니다." "계절이 바뀌었습니다."
+           "오늘은 무엇을 했나요?" "어떤 하루를 보내셨나요?" "요즘 어떻게 지내세요?"
+           "건강은 어떠세요?" "힘든 일은 없나요?" "즐거운 일이 있었나요?"
+           "오늘 목표는 무엇인가요?" "내일 계획이 있나요?"
+           "새로운 소식이 있습니다." "중요한 변화가 있었습니다." "결정이 내려졌습니다."
+           "소식을 전합니다." "정보를 공유합니다." "알림을 드립니다."
+           "전달 사항이 있습니다." "업데이트 내용입니다."
+           "다함께 화이팅합시다." "포기하지 마세요." "할 수 있습니다."
+           "함께하면 가능합니다." "힘을 합칩시다." "좋은 결과가 있을 겁니다."
+           "잘 될 거예요." "희망을 잃지 마세요." "내일은 더 좋아질 겁니다."
+           "우리는 함께 성장합니다."])
+
+        (println "[학교] 커리큘럼 로드 완료 (Stage1:50 Stage2:200 Stage3:200)")))))
+
+;; ── 성격·피로도 기반 정답률 ──────────────────────────
+
+(defn quiz-base-rate [personality]
+  (cond
+    (= personality "RESEARCHER")   90
+    (= personality "ANALYZER")     85
+    (= personality "GUARDIAN")     80
+    (= personality "INTEGRATOR")   78
+    (= personality "LEADER")       75
+    (= personality "EXPLORER")     72
+    (= personality "CREATOR")      70
+    (= personality "COMMUNICATOR") 68
+    75))
+
+(defn quiz-correct-rate [personality fat-level]
+  (max 20 (- (quiz-base-rate personality) (floor (* fat-level 0.30)))))
+
+;; ── 단어 배정: 현재 stage에서 7개 유지 ───────────────
+
+(defn school-get-stage [db clone-id]
+  (let [rows (db_query db
+        "SELECT MIN(stage) as st FROM school_log
+         WHERE clone_id=? AND graduated=0" [clone-id])]
+    (if (= (get (nth rows 0) "st") nil)
+      (let [all-rows (db_query db
+            "SELECT MIN(sc.stage) as st FROM school_curriculum sc
+             WHERE sc.id NOT IN (
+               SELECT curriculum_id FROM school_log WHERE clone_id=?
+             )" [clone-id])]
+        (if (= (get (nth all-rows 0) "st") nil)
+          nil
+          (* 1 (get (nth all-rows 0) "st"))))
+      (* 1 (get (nth rows 0) "st")))))
+
+(defn school-assign [db clone-id]
+  (let [cur-stage (school-get-stage db clone-id)]
+    (if (= cur-stage nil)
+      0
+      (let [active-cnt (* 1 (get (nth (db_query db
+                "SELECT COUNT(*) as c FROM school_log
+                 WHERE clone_id=? AND graduated=0 AND stage=?" [clone-id cur-stage]) 0) "c"))
+            need (- 7 active-cnt)]
+        (if (<= need 0)
+          0
+          (let [new-items (db_query db
+                "SELECT id FROM school_curriculum
+                 WHERE stage=?
+                   AND id NOT IN (SELECT curriculum_id FROM school_log WHERE clone_id=?)
+                 ORDER BY id LIMIT ?" [cur-stage clone-id need])]
+            (map (fn [item]
+              (db_insert db "school_log" {
+                "clone_id"      clone-id
+                "curriculum_id" (* 1 (get item "id"))
+                "stage"         cur-stage
+                "quiz_count"    0
+                "correct"       0
+                "wrong"         0
+                "mastery"       0.0
+                "graduated"     0}))
+              new-items)
+            (length new-items)))))))
+
+;; ── 매 틱 퀴즈: 현재 stage 활성 항목 7개 ─────────────
+
+(defn school-quiz-tick [db clone-id personality fat-level]
+  (let [cur-stage (school-get-stage db clone-id)
+        rate      (quiz-correct-rate personality fat-level)]
+    (if (= cur-stage nil)
+      []
+      (let [active (db_query db
+              "SELECT sl.id, sc.content, sl.quiz_count, sl.correct, sl.wrong, sl.mastery_recent
+               FROM school_log sl
+               JOIN school_curriculum sc ON sl.curriculum_id = sc.id
+               WHERE sl.clone_id=? AND sl.graduated=0 AND sl.stage=?
+               LIMIT 7" [clone-id cur-stage])]
+        (map (fn [row]
+          (let [lid        (* 1 (get row "id"))
+                is-ok      (< (rand-int 100) rate)
+                new-qc     (+ (* 1 (get row "quiz_count")) 1)
+                new-c      (+ (* 1 (get row "correct")) (if is-ok 1 0))
+                new-w      (+ (* 1 (get row "wrong"))   (if is-ok 0 1))
+                new-m      (* 100.0 (/ (* 1.0 new-c) new-qc))
+                ;; EMA α=0.1: 최근 ~10회 창 기반 숙련도
+                old-recent (* 1.0 (get row "mastery_recent"))
+                new-recent (min 99.0 (+ (* old-recent 0.9) (if is-ok 10.0 0.0)))
+                ;; 졸업 = 최근 숙련도 90%+ (누구든 충분히 반복하면 가능)
+                grad       (if (and (>= new-recent 90.0) (>= new-qc 10)) 1 0)]
+            (db_exec db
+              "UPDATE school_log
+               SET quiz_count=?, correct=?, wrong=?, mastery=?, mastery_recent=?,
+                   graduated    = CASE WHEN ?=1 THEN 1 ELSE graduated END,
+                   graduated_at = CASE WHEN ?=1 AND graduated=0 THEN ? ELSE graduated_at END,
+                   last_quiz_at = ?
+               WHERE id=?"
+              [new-qc new-c new-w new-m new-recent grad grad (now_iso) (now_iso) lid])
+            {"word" (get row "content") "ok" is-ok
+             "mastery" new-recent "grad" grad "stage" cur-stage}))
+          active)))))
+
+;; ── 실전 단어 사용 → 정답 1회 보정 ───────────────────
+
+(defn school-mark-used [db clone-id word]
+  ;; 실전 사용 → mastery_recent +10 (EMA 보너스), 누적도 반영
+  (db_exec db
+    "UPDATE school_log
+     SET quiz_count     = quiz_count + 1,
+         correct        = correct + 1,
+         mastery        = ROUND(CAST(correct+1 AS REAL)/(quiz_count+1)*100.0, 1),
+         mastery_recent = MIN(99.0, mastery_recent * 0.9 + 10.0),
+         graduated      = CASE
+           WHEN MIN(99.0, mastery_recent * 0.9 + 10.0) >= 90.0 AND quiz_count+1 >= 10
+           THEN 1 ELSE graduated END
+     WHERE clone_id=? AND graduated=0
+       AND curriculum_id IN (
+         SELECT id FROM school_curriculum WHERE content=?
+       )"
+    [clone-id word]))
+
+;; ── 통계 ─────────────────────────────────────────────
+
+(defn school-all-stats [db]
+  (db_query db
+    "SELECT c.name, c.personality,
+            COALESCE(MIN(CASE WHEN sl.graduated=0 THEN sl.stage END), 99) AS current_stage,
+            COUNT(CASE WHEN sl.graduated=1 THEN 1 END)                    AS graduated,
+            COUNT(CASE WHEN sl.graduated=0 THEN 1 END)                    AS active,
+            ROUND(AVG(CASE WHEN sl.graduated=0 THEN sl.mastery_recent END), 1) AS cur_mastery,
+            ROUND(AVG(CASE WHEN sl.graduated=0 THEN sl.mastery END), 1)        AS cur_mastery_all
+     FROM clones c
+     LEFT JOIN school_log sl ON c.id = sl.clone_id
+     GROUP BY c.id
+     ORDER BY graduated DESC, cur_mastery DESC" []))
+
+(defn school-recent [db limit]
+  (db_query db
+    "SELECT sl.clone_id, c.name, sc.stage, sc.item_type, sc.content,
+            sl.quiz_count, sl.correct, sl.wrong,
+            ROUND(sl.mastery, 1) AS mastery, sl.graduated
+     FROM school_log sl
+     JOIN clones c ON sl.clone_id = c.id
+     JOIN school_curriculum sc ON sl.curriculum_id = sc.id
+     ORDER BY sl.id DESC LIMIT ?" [limit]))
+
+(defn school-curriculum-count [db]
+  (db_query db
+    "SELECT stage, COUNT(*) as total,
+            COUNT(CASE WHEN item_type='char'     THEN 1 END) as chars,
+            COUNT(CASE WHEN item_type='word'     THEN 1 END) as words,
+            COUNT(CASE WHEN item_type='sentence' THEN 1 END) as sentences
+     FROM school_curriculum GROUP BY stage ORDER BY stage" []))
+
+;; ── 시험 시스템 ──────────────────────────────────────
+;; Stage 전체 졸업 감지 → 자동 시험 발동
+;; 시험은 학습 데이터(mastery) 영향 X, exam_score만 기록
+
+(defn school-exam-ensure-table [db]
+  (db_exec db "CREATE TABLE IF NOT EXISTS school_exams (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    clone_id  INTEGER NOT NULL,
+    stage     INTEGER NOT NULL,
+    taken_at  TEXT NOT NULL,
+    score     REAL NOT NULL,
+    total     INTEGER NOT NULL,
+    correct   INTEGER NOT NULL
+  )" [])
+  (db_exec db "CREATE INDEX IF NOT EXISTS idx_exam_clone ON school_exams(clone_id, stage)" []))
+
+;; Stage 완료 여부 감지: 전체 항목 graduated=1 & 아직 시험 미응시 stage 반환
+(defn school-exam-pending-stage [db clone-id]
+  (let [rows (db_query db
+        "SELECT stage FROM (
+           SELECT sc.stage,
+                  COUNT(*) AS total,
+                  SUM(CASE WHEN sl.graduated=1 THEN 1 ELSE 0 END) AS done
+           FROM school_curriculum sc
+           LEFT JOIN school_log sl ON sl.curriculum_id=sc.id AND sl.clone_id=?
+           GROUP BY sc.stage
+         ) WHERE total=done AND done>0
+           AND stage NOT IN (SELECT stage FROM school_exams WHERE clone_id=?)
+         ORDER BY stage LIMIT 1" [clone-id clone-id])]
+    (if (= (length rows) 0) nil (* 1 (get (nth rows 0) "stage")))))
+
+;; 시험 실행: stage별 문제 수 (1:15, 21:20, 22:15, 3:25)
+;; 점수 = 순수 mastery 기반 (성격 이미 학습과정에 반영됨)
+(defn school-try-exam [db clone-id personality]
+  (let [exam-stage (school-exam-pending-stage db clone-id)]
+    (if (= exam-stage nil)
+      nil
+      (let [n-q      (cond (= exam-stage 1) 15 (= exam-stage 21) 20 (= exam-stage 22) 15 25)
+            base     (quiz-base-rate personality)
+            qs       (db_query db
+                       "SELECT sc.id, sl.mastery
+                        FROM school_log sl
+                        JOIN school_curriculum sc ON sl.curriculum_id=sc.id
+                        WHERE sl.clone_id=? AND sc.stage=? AND sl.graduated=1
+                        ORDER BY RANDOM() LIMIT ?" [clone-id exam-stage n-q])
+            results  (map (fn [q]
+                       (let [m     (* 1.0 (get q "mastery"))
+                             is-ok (< (rand-int 100) (floor m))]
+                         is-ok))
+                       qs)
+            total    (length results)
+            correct  (length (filter (fn [ok] ok) results))
+            score    (if (> total 0) (* 100.0 (/ (* 1.0 correct) total)) 0.0)]
+        (db_insert db "school_exams" {
+          "clone_id" clone-id
+          "stage"    exam-stage
+          "taken_at" (now_iso)
+          "score"    score
+          "total"    total
+          "correct"  correct})
+        {"stage" exam-stage "score" score "total" total "correct" correct}))))
+
+;; 시험 결과 목록 (대시보드용)
+(defn school-exam-stats [db]
+  (db_query db
+    "SELECT c.name, c.personality, e.stage, ROUND(e.score,1) AS score,
+            e.correct, e.total, e.taken_at
+     FROM school_exams e JOIN clones c ON e.clone_id=c.id
+     ORDER BY e.id DESC LIMIT 30" []))
+
+;; 클론별 최고 시험 점수 요약
+(defn school-exam-summary [db]
+  (db_query db
+    "SELECT c.name,
+            MAX(CASE WHEN e.stage=1  THEN ROUND(e.score,1) END) AS s1,
+            MAX(CASE WHEN e.stage=21 THEN ROUND(e.score,1) END) AS s21,
+            MAX(CASE WHEN e.stage=22 THEN ROUND(e.score,1) END) AS s22,
+            MAX(CASE WHEN e.stage=3  THEN ROUND(e.score,1) END) AS s3,
+            COUNT(e.id) AS exams_taken
+     FROM clones c
+     LEFT JOIN school_exams e ON e.clone_id=c.id
+     GROUP BY c.id ORDER BY exams_taken DESC, s3 DESC NULLS LAST" []))

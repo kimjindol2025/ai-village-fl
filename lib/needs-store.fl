@@ -233,9 +233,21 @@
       (fatigue-set db clone-id (clamp100 (- cur 8.0)))
       nil)))
 
-;; 95% 이상이면 물리적 한계 (rest 욕구가 그 전에 제어)
-(defn fatigue-can-act? [level]
-  (< level 95.0))
+;; 50%+ → 자동 휴식 / 50% 미만 → 성격별 확률로 쉴지 결정
+;; 피로 x성격계수 = 휴식선택 확률(%)
+(defn fatigue-should-rest? [level personality]
+  (cond
+    (>= level 95.0) true
+    (>= level 50.0) true
+    (= personality "COMMUNICATOR") (< (rand-int 100) (floor (* level 0.40)))
+    (= personality "LEADER")       (< (rand-int 100) (floor (* level 0.50)))
+    (= personality "EXPLORER")     (< (rand-int 100) (floor (* level 0.60)))
+    (= personality "CREATOR")      (< (rand-int 100) (floor (* level 0.70)))
+    (= personality "INTEGRATOR")   (< (rand-int 100) (floor (* level 0.80)))
+    (= personality "ANALYZER")     (< (rand-int 100) (floor (* level 0.90)))
+    (= personality "GUARDIAN")     (< (rand-int 100) (floor (* level 1.00)))
+    (= personality "RESEARCHER")   (< (rand-int 100) (floor (* level 1.20)))
+    (< (rand-int 100) (floor (* level 0.70)))))
 
 (defn fatigue-all [db]
   (db_query db

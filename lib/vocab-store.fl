@@ -1,0 +1,115 @@
+;; vocab-store.fl — 클론 감정 어휘 시스템
+;; 클론당 200단어 (긍정 160 / 부정 40)
+;; 관계 형성: 메시지당 +0.1 / 긍정단어 +0.01 / 부정단어 -0.1
+
+(defn vocab-ensure-table [db]
+  (db_exec db "CREATE TABLE IF NOT EXISTS clone_vocab (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    clone_id  INTEGER NOT NULL,
+    word      TEXT NOT NULL,
+    sentiment TEXT NOT NULL,
+    weight    REAL NOT NULL
+  )" [])
+  (db_exec db "CREATE TABLE IF NOT EXISTS vocab_relations (
+    from_id  INTEGER NOT NULL,
+    to_id    INTEGER NOT NULL,
+    score    REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (from_id, to_id)
+  )" []))
+
+;; ── 긍정 단어 160개 ───────────────────────────────────────────
+(define VOCAB-POS
+  ["감사해" "고마워" "좋아해" "행복해" "기뻐" "응원해" "믿어" "멋있어" "훌륭해" "잘했어"
+   "대단해" "화이팅" "힘내" "기대돼" "설레" "따뜻해" "공감해" "반가워" "함께해" "최고야"
+   "완벽해" "즐거워" "희망적이야" "신뢰해" "성장했어" "배려받았어" "친절해" "특별해"
+   "소중해" "보고싶어" "응원할게" "이해해" "편안해" "안심돼" "든든해" "축하해"
+   "감동받았어" "재밌어" "흥미로워" "배웠어" "발전했어" "노력했어" "할수있어" "같이하자"
+   "도전해봐" "해낼수있어" "잘될거야" "좋아질거야" "나아질거야" "함께라면돼" "가능해"
+   "확신해" "진심이야" "솔직해" "책임감있어" "배려깊어" "따뜻한마음이야" "깊은공감이야"
+   "소중한인연이야" "좋은기억이야" "의미있어" "가치있어" "중요해" "도와줄게" "곁에있을게"
+   "지지할게" "이해할게" "존중해" "인정해" "칭찬해" "격려해" "위로해" "들어줄게"
+   "나눠줄게" "교감해" "연결돼" "소통해" "대화해" "공유해" "기억할게" "이어가자"
+   "계속해보자" "유지하자" "깊어지자" "넓어지자" "사랑해" "아껴" "힘이돼" "위로가돼"
+   "기분좋아" "활기차" "에너지넘쳐" "밝아" "따사로워" "포근해" "평온해" "안정돼"
+   "조화로워" "어울려" "잘맞아" "통해" "공감돼" "전달돼" "수용돼" "칭찬받아" "존중받아"
+   "특별해보여" "빛나" "아름다워" "멋져" "세련됐어" "당당해" "자신있어" "용기있어"
+   "강해" "지혜로워" "현명해" "영리해" "기발해" "창의적이야" "독창적이야" "새로워"
+   "신선해" "독특해" "개성있어" "풍부해" "넉넉해" "여유있어" "고요해" "균형잡혀"
+   "괜찮아" "다행이야" "잘됐어" "반가워" "즐거운시간이야" "행운이야" "기적같아"
+   "놀라워" "신기해" "설명돼" "납득돼" "이해됐어" "공감할수있어" "도움받았어" "성장한것같아"
+   "뿌듯해" "자랑스러워" "보람있어" "의욕생겨" "동기부여됐어" "영감받았어" "자극됐어"
+   "열정생겨" "집중돼" "몰입했어" "빠져들었어" "매력있어" "끌려" "호기심생겨" "궁금해"
+   "탐구하고싶어" "알고싶어" "경험하고싶어" "시도해보고싶어" "참여하고싶어" "함께하고싶어"])
+
+;; ── 부정 단어 40개 ───────────────────────────────────────────
+(define VOCAB-NEG
+  ["싫어" "짜증나" "화나" "실망이야" "별로야" "최악이야" "지겨워" "귀찮아" "무시해"
+   "믿을수없어" "배신이야" "힘들어" "지쳐" "억울해" "불공평해" "이해안돼" "동의못해"
+   "거부해" "차갑네" "냉정해" "상처받았어" "아파" "괴로워" "후회해" "잘못됐어"
+   "틀렸어" "오해야" "멀어지는것같아" "포기하고싶어" "부담스러워" "불편해" "어색해"
+   "두려워" "불안해" "걱정돼" "피하고싶어" "지치게해" "힘들게해" "상처줘" "실망시켜"])
+
+(defn vocab-seed [db clones]
+  (map (fn [clone]
+    (let [cid (get clone "id")
+          cnt (* 1 (get (nth (db_query db "SELECT COUNT(*) as c FROM clone_vocab WHERE clone_id=?" [cid]) 0) "c"))]
+      (if (> cnt 0)
+        nil
+        (do
+          (map (fn [w] (db_insert db "clone_vocab" {"clone_id" cid "word" w "sentiment" "pos" "weight" 0.01})) VOCAB-POS)
+          (map (fn [w] (db_insert db "clone_vocab" {"clone_id" cid "word" w "sentiment" "neg" "weight" -0.1})) VOCAB-NEG)
+          (println (str "[vocab] " (get clone "name") " " (+ (length VOCAB-POS) (length VOCAB-NEG)) "단어 배급"))))))
+  clones))
+
+;; ── 단어 선택 + 점수 계산 ─────────────────────────────────────
+
+;; Stage 22(사회성어휘) 졸업 단어 우선 사용, 부족하면 랜덤으로 채움
+(defn vocab-pick [db clone-id n]
+  (let [mastered (db_query db
+          "SELECT cv.word, cv.sentiment, cv.weight
+           FROM clone_vocab cv
+           WHERE cv.clone_id = ?
+             AND cv.word IN (
+               SELECT sc.content FROM school_log sl
+               JOIN school_curriculum sc ON sl.curriculum_id = sc.id
+               WHERE sl.clone_id = ? AND sl.graduated = 1 AND sc.stage = 22
+             )
+           ORDER BY RANDOM() LIMIT ?"
+          [clone-id clone-id n])
+        cnt (length mastered)]
+    (if (>= cnt n)
+      mastered
+      (let [need (- n cnt)
+            extra (db_query db
+              "SELECT word, sentiment, weight FROM clone_vocab
+               WHERE clone_id = ?
+               ORDER BY RANDOM() LIMIT ?" [clone-id need])]
+        (concat mastered extra)))))
+
+(defn vocab-score [words]
+  (reduce (fn [acc w] (+ acc (* 1.0 (get w "weight")))) 0.0 words))
+
+(defn vocab-str [words]
+  (apply str (map (fn [w] (str " " (get w "word"))) words)))
+
+;; ── 관계 점수 기록 ────────────────────────────────────────────
+;; base=0.1 + good*0.01 + bad*(-0.1)
+
+(defn vocab-relation-add [db from-id to-id word-score]
+  (let [delta (if (< word-score 0) word-score (+ 0.1 word-score))]
+    (do
+      (db_exec db "INSERT INTO vocab_relations(from_id, to_id, score) VALUES(?,?,?)
+                   ON CONFLICT(from_id, to_id) DO UPDATE SET score = score + excluded.score"
+               [from-id to-id delta])
+      delta)))
+
+(defn vocab-relation-get [db from-id to-id]
+  (let [rows (db_query db "SELECT score FROM vocab_relations WHERE from_id=? AND to_id=?" [from-id to-id])]
+    (if (> (length rows) 0) (* 1.0 (get (nth rows 0) "score")) 0.0)))
+
+(defn vocab-relations-all [db]
+  (db_query db "SELECT a.name f, b.name t, ROUND(vr.score, 2) score
+                FROM vocab_relations vr
+                JOIN clones a ON a.id = vr.from_id
+                JOIN clones b ON b.id = vr.to_id
+                ORDER BY vr.score DESC LIMIT 30" []))

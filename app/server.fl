@@ -34,6 +34,16 @@
     (needs-init DB (get c "id"))
     (fatigue-init DB (get c "id"))))
   (clones-list DB))
+;; 감정 어휘 시스템 초기화
+(vocab-ensure-table DB)
+(vocab-seed DB (clones-list DB))
+;; 쇼핑몰 + 백화점 초기화
+(shop-ensure-tables DB)
+(shop-seed DB)
+;; 학교 시스템 초기화
+(school-ensure-table DB)
+(school-seed DB)
+(school-exam-ensure-table DB)
 
 ;; ── 클론 핸들러 ──────────────────────────────────────
 
@@ -154,6 +164,16 @@
 (defn handle-identity [req]
   (server_json {"identities" (identity-all DB)}))
 
+(defn handle-vocab-relations [req]
+  (server_json {"relations" (vocab-relations-all DB)
+                "total" (length (vocab-relations-all DB))}))
+
+(defn handle-shop [req]
+  (server_json {"mall" (shop-items DB "mall")
+                "dept" (shop-items DB "dept")
+                "recent" (shop-recent DB 20)
+                "stats"  (shop-stats DB)}))
+
 (defn handle-clone-detail-full [req]
   (let [id    (server_req_param req "id")
         clone (clone-get DB id)]
@@ -199,6 +219,13 @@
   (server_json {"status" "ok" "db" DB "ts" (now_ms)}))
 
 ;; ── 관리자 핸들러 ─────────────────────────────────────
+
+(defn handle-school [req]
+  (server_json {"stats"      (school-all-stats DB)
+                "recent"     (school-recent DB 20)
+                "curriculum" (school-curriculum-count DB)
+                "exams"      (school-exam-stats DB)
+                "summary"    (school-exam-summary DB)}))
 
 (defn handle-admin-stats [req]
   (let [msg-total (get (nth (db_query DB "SELECT COUNT(*) as c FROM messages" []) 0) "c")
@@ -310,6 +337,9 @@
 (server_get  "/network"         "handle-network")
 (server_get  "/memories/:id"    "handle-memories")
 (server_get  "/identity"        "handle-identity")
+(server_get  "/vocab-relations" "handle-vocab-relations")
+(server_get  "/shop"           "handle-shop")
+(server_get  "/school"         "handle-school")
 (server_get  "/clone-detail/:id" "handle-clone-detail-full")
 (server_get  "/inbox-activity"  "handle-inbox-activity")
 (server_post "/tick"            "handle-tick")
@@ -469,19 +499,8 @@
     (= clone-id 10) "village-beta2"
     "exaone3.5:2.4b"))
 
-(defn ollama-call [model prompt]
-  (let [tmp    "/tmp/ollama-req.json"
-        body   (json-stringify {"model" model "prompt" prompt "stream" false
-                                 "options" {"num_predict" 80 "temperature" 0.7}})
-        _      (file_write tmp body)
-        result (shell (str "curl -s --max-time 30 -X POST "
-                            "-H 'Content-Type: application/json' "
-                            "-d @" tmp " "
-                            OLLAMA "/api/generate"))
-        resp   (if (= result nil) nil (json-parse result))]
-    (do
-      (println (str "[ollama:" model "]"))
-      (if (= resp nil) nil (get resp "response")))))
+;; LLM 일시 중지 — 학교 시스템 구축 완료 후 재연결
+(defn ollama-call [model prompt] nil)
 
 (defn ollama-ask [prompt]
   (ollama-call "exaone3.5:2.4b" prompt))
@@ -756,4 +775,41 @@
 
 (println "[ai-village] 포트 39100 시작 — 기억+욕구 엔진 v2")
 (println (str "[ai-village] DB=" DB))
+
+(defn handle-observe-gini [req]
+  (let [rows (db_query DB "WITH r AS (SELECT COUNT(m.id) recv FROM clones c LEFT JOIN messages m ON m.to_id = c.id GROUP BY c.id), o AS (SELECT recv, ROW_NUMBER() OVER (ORDER BY recv) rn FROM r) SELECT ROUND(2.0*SUM(rn*recv)/((SELECT COUNT(*) FROM o)*SUM(recv))-((SELECT COUNT(*) FROM o)+1.0)/(SELECT COUNT(*) FROM o),4) gini, SUM(recv) total FROM o" [])]
+    (server_json (if (> (length rows) 0) (nth rows 0) {"gini" 0 "total" 0}))))
+
+(defn handle-observe-isolation [req]
+  (let [rows (db_query DB "SELECT c.id, c.name, c.personality, COUNT(m.id) recv, ROUND(SUM(CASE WHEN m.replied=1 THEN 1.0 ELSE 0 END)/NULLIF(COUNT(m.id),0)*100,1) reply_rate FROM clones c LEFT JOIN messages m ON m.to_id=c.id GROUP BY c.id ORDER BY recv ASC LIMIT 5" [])]
+    (server_json {"isolated" rows})))
+
+(defn handle-observe-dominance [req]
+  (let [hubs (db_query DB "SELECT c.id, c.name, c.personality, COUNT(s.id) sent, COUNT(r.id) recv, c.points FROM clones c LEFT JOIN messages s ON s.from_id=c.id LEFT JOIN messages r ON r.to_id=c.id GROUP BY c.id ORDER BY recv DESC" [])
+        total (get (nth (db_query DB "SELECT COUNT(*) n FROM messages" []) 0) "n")]
+    (server_json {"hubs" hubs "total_msg" total})))
+
+(defn handle-observe-monologues [req]
+  (let [rows (db_query DB "SELECT cm.clone_id, c.name, cm.detail, cm.created_at FROM clone_memories cm JOIN clones c ON c.id=cm.clone_id WHERE cm.event_type='monologue' ORDER BY cm.id DESC LIMIT 50" [])]
+    (server_json {"monologues" rows "count" (length rows)})))
+
+(defn handle-observe-interviews [req]
+  (let [rows (db_query DB "SELECT cm.clone_id, c.name, cm.event_type, cm.detail, cm.created_at FROM clone_memories cm JOIN clones c ON c.id=cm.clone_id WHERE cm.event_type LIKE 'interview%' OR cm.event_type LIKE 'baseline%' ORDER BY cm.id DESC LIMIT 50" [])]
+    (server_json {"interviews" rows "count" (length rows)})))
+
+(defn handle-observe-snapshot [req]
+  (let [gini-r (nth (db_query DB "WITH r AS (SELECT COUNT(m.id) recv FROM clones c LEFT JOIN messages m ON m.to_id=c.id GROUP BY c.id), o AS (SELECT recv, ROW_NUMBER() OVER (ORDER BY recv) rn FROM r) SELECT ROUND(2.0*SUM(rn*recv)/((SELECT COUNT(*) FROM o)*SUM(recv))-((SELECT COUNT(*) FROM o)+1.0)/(SELECT COUNT(*) FROM o),4) gini FROM o" []) 0)
+        top-pair (nth (db_query DB "SELECT a.name f, b.name t, SUM(w.weight) score FROM clone_memories w JOIN clones a ON a.id=w.clone_id JOIN clones b ON b.id=w.target_id WHERE w.clone_id<>w.target_id GROUP BY w.clone_id,w.target_id ORDER BY score DESC LIMIT 1" []) 0)
+        mono-cnt (get (nth (db_query DB "SELECT COUNT(*) c FROM clone_memories WHERE event_type='monologue'" []) 0) "c")
+        itv-cnt  (get (nth (db_query DB "SELECT COUNT(*) c FROM clone_memories WHERE event_type='interview'" []) 0) "c")
+        msg-cnt  (get (nth (db_query DB "SELECT COUNT(*) c FROM messages" []) 0) "c")]
+    (server_json {"time_scale" (config-get-scale DB) "msg_total" msg-cnt "gini" (get gini-r "gini") "dominant" top-pair "monologues" mono-cnt "interviews" itv-cnt "ts" (now_iso)})))
+
+(server_get "/observe/snapshot"  "handle-observe-snapshot")
+(server_get "/observe/gini"      "handle-observe-gini")
+(server_get "/observe/isolation" "handle-observe-isolation")
+(server_get "/observe/dominance" "handle-observe-dominance")
+(server_get "/observe/monologues" "handle-observe-monologues")
+(server_get "/observe/interviews" "handle-observe-interviews")
+
 (server_start 39100)
