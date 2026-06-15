@@ -488,6 +488,7 @@
   <div class="section">
     <div class="section-title">🪞 사회 구조 거울 <span class="cnt" id="net-gini">–</span></div>
     <div class="section-body">
+      <div id="net-divergence"></div>
       <div id="net-summary" class="net-summary"></div>
       <div id="net-isolated"></div>
       <div id="net-hubs"></div>
@@ -747,6 +748,15 @@ async function loadNetwork() {
     '<div class="net-sub">💞 최강 관계</div>' + pairHtml(tops, 'pos', '없음') +
     '<div class="net-sub">⚔ 갈등 관계</div>' + pairHtml(negs, 'neg', '갈등 없음 (LLM 중재 입력 부재)');
 
+  const dv = d.divergence || {};
+  document.getElementById('net-divergence').innerHTML =
+    '<div class="net-sub">🧬 개체 분화 (북극성) — 같은 persona가 다른 존재가 됐나</div>' +
+    `<div class="net-summary">
+      <div class="net-metric"><div class="net-metric-label">동일 persona 거리 (분화도)</div><div class="net-metric-val">${dv.same_avg!=null?dv.same_avg.toFixed(3):'–'}</div></div>
+      <div class="net-metric"><div class="net-metric-label">응집비 (persona 또렷함)</div><div class="net-metric-val">${dv.cohesion_ratio!=null?dv.cohesion_ratio.toFixed(1)+'x':'–'}</div></div>
+      <div class="net-metric"><div class="net-metric-label">천장 (다른 persona)</div><div class="net-metric-val">${dv.diff_avg!=null?dv.diff_avg.toFixed(3):'–'}</div></div>
+    </div>` +
+    (dv.same_pairs||[]).map(p=>`<div class="pair-row"><span>${PERSONA_SHORT[p.persona]||p.persona} #${p.a}↔#${p.b}</span><span>${(p.dist||0).toFixed(4)}</span></div>`).join('');
   applyDynStyles(document.getElementById('net-summary'));
   applyDynStyles(document.getElementById('net-hubs'));
 }

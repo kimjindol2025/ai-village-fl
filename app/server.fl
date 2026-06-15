@@ -113,6 +113,16 @@
 (defn handle-relationships [req]
   (server_json {"relationships" (memory-relationships-all DB)}))
 
+;; 분화도(individuation): 같은 persona 클론이 얼마나 다른 존재가 됐나 (북극성 지표)
+;; 행동벡터 = 채널선호(phone/email/sns 비율). 같은-persona 거리↑ + 응집비 유지 = 건강한 분화.
+(define div-prof "WITH prof AS (SELECT c.id id, c.personality persona, COALESCE(SUM(CASE WHEN m.channel='phone' THEN 1 ELSE 0 END)*1.0/NULLIF(COUNT(m.id),0),0) phone, COALESCE(SUM(CASE WHEN m.channel='email' THEN 1 ELSE 0 END)*1.0/NULLIF(COUNT(m.id),0),0) email, COALESCE(SUM(CASE WHEN m.channel='sns' THEN 1 ELSE 0 END)*1.0/NULLIF(COUNT(m.id),0),0) sns FROM clones c LEFT JOIN messages m ON m.from_id=c.id GROUP BY c.id)")
+(defn vec-ch-dist [r]
+  (sqrt (+ (+ (pow (- (get r "ap") (get r "bp")) 2)
+              (pow (- (get r "ae") (get r "be")) 2))
+           (pow (- (get r "asns") (get r "bsns")) 2))))
+(defn avg-list [nums]
+  (if (= (length nums) 0) 0 (/ (apply + nums) (length nums))))
+
 ;; ── /network — 사회 구조 거울 (저장 아님, 매 호출 계산) ──
 ;; 집계는 전부 SQL에 위임 (FL은 sort/reduce 빈약). self-edge는 clone_id<>target_id로 제외.
 (defn handle-network [req]
@@ -120,12 +130,20 @@
         ineq (db_query DB "WITH r AS (SELECT COUNT(m.id) recv FROM clones c LEFT JOIN messages m ON m.to_id = c.id GROUP BY c.id), o AS (SELECT recv, ROW_NUMBER() OVER (ORDER BY recv) rn FROM r) SELECT ROUND((SELECT SUM(recv) FROM (SELECT recv FROM r ORDER BY recv DESC LIMIT 3)) * 100.0 / SUM(recv), 1) top3_pct, ROUND(2.0 * SUM(rn * recv) / ((SELECT COUNT(*) FROM o) * SUM(recv)) - ((SELECT COUNT(*) FROM o) + 1.0) / (SELECT COUNT(*) FROM o), 3) gini, SUM(recv) total FROM o" [])
         isolated (db_query DB "SELECT c.name name, COUNT(m.id) recv FROM clones c LEFT JOIN messages m ON m.to_id = c.id GROUP BY c.id HAVING COUNT(m.id) * 1.0 < 0.3 * ((SELECT COUNT(*) FROM messages WHERE to_id IS NOT NULL) * 1.0 / (SELECT COUNT(*) FROM clones)) ORDER BY recv ASC" [])
         tops (db_query DB "SELECT a.name f, b.name t, SUM(cm.weight) w FROM clone_memories cm JOIN clones a ON a.id = cm.clone_id JOIN clones b ON b.id = cm.target_id WHERE cm.clone_id <> cm.target_id GROUP BY cm.clone_id, cm.target_id ORDER BY w DESC LIMIT 5" [])
-        negs (db_query DB "SELECT a.name f, b.name t, SUM(cm.weight) w FROM clone_memories cm JOIN clones a ON a.id = cm.clone_id JOIN clones b ON b.id = cm.target_id WHERE cm.clone_id <> cm.target_id GROUP BY cm.clone_id, cm.target_id HAVING SUM(cm.weight) < 0 ORDER BY w ASC LIMIT 5" [])]
+        negs (db_query DB "SELECT a.name f, b.name t, SUM(cm.weight) w FROM clone_memories cm JOIN clones a ON a.id = cm.clone_id JOIN clones b ON b.id = cm.target_id WHERE cm.clone_id <> cm.target_id GROUP BY cm.clone_id, cm.target_id HAVING SUM(cm.weight) < 0 ORDER BY w ASC LIMIT 5" [])
+        same (db_query DB (str div-prof " SELECT a.persona persona, a.id aid, b.id bid, a.phone ap, a.email ae, a.sns asns, b.phone bp, b.email be, b.sns bsns FROM prof a JOIN prof b ON a.persona = b.persona AND a.id < b.id") [])
+        diff (db_query DB (str div-prof " SELECT a.phone ap, a.email ae, a.sns asns, b.phone bp, b.email be, b.sns bsns FROM prof a JOIN prof b ON a.persona <> b.persona AND a.id < b.id") [])
+        sa   (avg-list (map (fn [r] (vec-ch-dist r)) same))
+        da   (avg-list (map (fn [r] (vec-ch-dist r)) diff))]
     (server_json {"hubs" hubs
                   "inequality" (if (> (length ineq) 0) (nth ineq 0) {})
                   "isolated" isolated
                   "top_pairs" tops
-                  "negative_pairs" negs})))
+                  "negative_pairs" negs
+                  "divergence" {"same_avg" sa
+                                "diff_avg" da
+                                "cohesion_ratio" (if (> sa 0) (/ da sa) 0)
+                                "same_pairs" (map (fn [r] {"persona" (get r "persona") "a" (get r "aid") "b" (get r "bid") "dist" (vec-ch-dist r)}) same)}})))
 
 (defn handle-memories [req]
   (let [id (server_req_param req "id")]
