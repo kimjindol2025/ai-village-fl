@@ -89,3 +89,50 @@
      GROUP BY m.clone_id, m.target_id
      ORDER BY affinity DESC"
     []))
+
+
+
+(defn memory-weighted-target-id [db clone-id clones]
+  ;; 관계 에너지 기반 확률적 타겟 선택
+  ;; score = 1.0 + log(1 + affinity/10)  로그 스케일로 폭주 방지
+  (let [others (filter (fn [c] (not (= (get c "id") clone-id))) clones)
+        scored (map (fn [c]
+                 (let [aff   (memory-affinity db clone-id (get c "id"))
+                       raw   (if (> aff 0) aff 0)
+                       score (+ 1.0 (log (+ 1.0 (/ (* 1.0 raw) 10.0))))]
+                   {"cid" (get c "id") "clone" c "score" score}))
+               others)
+        total  (reduce (fn [acc s] (+ acc (get s "score"))) 0.0 scored)
+        r      (* (/ (rand-int 10000) 10000.0) total)
+        picked (reduce
+                 (fn [acc s]
+                   (if (not (= (get acc "found") nil))
+                     acc
+                     (let [new-cum (+ (get acc "cum") (get s "score"))]
+                       (if (>= new-cum r)
+                         {"found" (get s "clone") "cum" new-cum}
+                         {"found" nil "cum" new-cum}))))
+                 {"found" nil "cum" 0.0}
+                 scored)
+        winner (get picked "found")]
+    (if (= winner nil)
+      (get (nth others (- (length others) 1)) "id")
+      (get winner "id"))))
+
+(defn memory-affinity-bonus [db clone-id target-id]
+  ;; 관계가 깊을수록 같은 사건이 더 강하게 저장됨
+  ;; log(1 + aff/100): aff=500→+2, aff=3000→+3, aff=150000→+7
+  (let [aff (memory-affinity db clone-id target-id)
+        raw (if (> aff 0) aff 0)]
+    (floor (log (+ 1.0 (/ (* 1.0 raw) 100.0))))))
+
+
+(defn sentiment-score [text]
+  (let [pos-words ["대박" "감사" "좋아" "화이팅" "공감" "최고" "고마" "행복" "멋있" "훌륭" "응원" "사랑" "잘됐" "축하"]
+        neg-words ["싫어" "짜증" "화나" "실망" "최악" "별로" "틀렸" "나쁜" "무시" "거짓" "잊어" "끊자" "그만해"]
+        has-pos (reduce (fn [acc w] (if (>= (index-of text w) 0) (+ acc 1) acc)) 0 pos-words)
+        has-neg (reduce (fn [acc w] (if (>= (index-of text w) 0) (+ acc 1) acc)) 0 neg-words)]
+    (cond
+      (> has-neg 0) (* -3 has-neg)
+      (> has-pos 0) (* 3 has-pos)
+      0)))

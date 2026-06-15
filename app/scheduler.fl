@@ -71,7 +71,7 @@
                                 (get (nth conflict 0) "target_id")
                                 nil))
                           nil)
-                        best-id (if (= goal-id nil) (memory-best-target-id db cid) goal-id)
+                        best-id (if (= goal-id nil) (memory-weighted-target-id db cid clones) goal-id)
                         others  (filter (fn [c] (not (= (get c "id") cid))) clones)
                         target  (if (= best-id nil)
                                   (nth others (rand-int (length others)))
@@ -80,6 +80,7 @@
                         tid     (get target "id")
                         tname   (get target "name")
                         aff     (memory-affinity db cid tid)
+                        bonus   (memory-affinity-bonus db cid tid)
                         ;; 전화 피로비용 계산 (음수면 소통자에게 전화는 에너지)
                         phone-cost (fatigue-action-cost persona "phone")
                         email-cost (fatigue-action-cost persona "email")
@@ -90,25 +91,26 @@
                       (cond
                         ;; 호감도 20+ → 전화 (단, 전화 피로비용 높으면 이메일)
                         (and (> aff 20) (not prefer-email))
-                          (do
-                            (msg-send db cid tid "phone" nil
-                              (phone-body persona tname points))
+                          (let [pbody (phone-body persona tname points)
+                                sent  (sentiment-score pbody)]
+                            (msg-send db cid tid "phone" nil pbody)
                             (fatigue-add db cid phone-cost)
-                            (memory-add db cid tid "called" 3
-                              (str "친한 사이라 전화 (호감" aff ")"))
+                            (memory-add db cid tid "called" (+ 3 bonus sent)
+                              (str "친한 사이라 전화 (호감" aff " 보너스" bonus " 감정" sent ")"))
                             (println (str "  [친구전화] " cname "→" tname
-                                         " 호감" aff " 피로" (floor phone-cost) "%↑")))
+                                         " 호감" aff " 감정" sent " 피로" (floor phone-cost) "%↑")))
                         ;; 호감도 20+ 이지만 전화 피로비용 높음 → 이메일
                         (and (> aff 20) prefer-email)
-                          (do
+                          (let [ebody (email-body cname persona tname points balance)
+                                sent  (sentiment-score ebody)]
                             (msg-send db cid tid "email"
                               (email-subject persona)
-                              (email-body cname persona tname points balance))
+                              ebody)
                             (fatigue-add db cid email-cost)
-                            (memory-add db cid tid "emailed" 5
-                              (str "전화 대신 이메일 (호감" aff " / 전화피로비" phone-cost ")"))
+                            (memory-add db cid tid "emailed" (+ 5 bonus sent)
+                              (str "전화 대신 이메일 (호감" aff " 보너스" bonus " 감정" sent " / 전화피로비" phone-cost ")") )
                             (println (str "  [전화회피→이메일] " cname "→" tname
-                                         " (전화피로" phone-cost "%)")))
+                                         " 감정" sent " (전화피로" phone-cost "%)")))
                         ;; 호감도 -15 이하 → INTEGRATOR면 중재, 아니면 회피
                         (< aff -15)
                           (if (= persona "INTEGRATOR")
@@ -131,8 +133,8 @@
                               (email-subject persona)
                               (email-body cname persona tname points balance))
                             (fatigue-add db cid email-cost)
-                            (memory-add db cid tid "emailed" 5
-                              (str "연락해봄 (호감" aff ")"))
+                            (memory-add db cid tid "emailed" (+ 5 bonus)
+                              (str "연락해봄 (호감" aff " 보너스" bonus ")"))
                             (println (str "  [이메일] " cname "→" tname " 호감" aff))))
                       (needs-satisfy db cid "loneliness" 25.0)))
 
@@ -267,7 +269,9 @@
 ;; ── 메인 틱 ──────────────────────────────────────────
 
 (defn village-tick [db]
-  (let [scale-rows (db_query db "SELECT CAST(value AS INTEGER) as v FROM village_config WHERE key='time_scale'" [])
+  (let [_ (db_exec db "CREATE TABLE IF NOT EXISTS village_config (key TEXT PRIMARY KEY, value TEXT)" [])
+        _ (db_exec db "INSERT OR IGNORE INTO village_config(key,value) VALUES('time_scale','1')" [])
+        scale-rows (db_query db "SELECT CAST(value AS INTEGER) as v FROM village_config WHERE key='time_scale'" [])
         scale      (if (> (length scale-rows) 0) (* 1 (get (nth scale-rows 0) "v")) 1)
         clones (clones-list db)
         total  (length clones)]

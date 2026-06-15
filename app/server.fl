@@ -1,6 +1,7 @@
 ;; server.fl — ai-village-fl HTTP API + 자동 틱
 
 (load "scheduler.fl")
+(load "/home/kim/바탕화면/kim/freelang-v11/stdlib/http-client.fl")
 
 (define DB "/home/kim/바탕화면/kim/ai-village-fl/data/village.db")
 
@@ -425,7 +426,7 @@
               prev-str
               "질문: " question "\n\n"
               "1인칭 한국어로 2문장 이내 솔직하게 대답해라.")
-        answer (ollama-ask ctx)]
+        answer (ollama-ask-clone cid ctx)]
     (if (not (= answer nil))
       (do
         (db_insert db "clone_memories" {
@@ -442,7 +443,7 @@
 (defn auto-interview-tick []
   (let [clones (clones-list DB)
         ;; 밀리초 기반 인덱스로 클론 순환 (매 틱마다 다른 클론)
-        idx    (mod (floor (/ (now_ms) 600000)) (length clones))
+        idx    (% (floor (/ (now_ms) 600000)) (length clones))
         clone  (nth clones idx)]
     (do
       (println (str "[자동인터뷰] " (now_iso) " — " (get clone "name")))
@@ -453,13 +454,42 @@
 
 (define OLLAMA "http://192.168.45.253:11434")
 
-(defn ollama-ask [prompt]
-  (let [res (http_post_json (str OLLAMA "/api/generate")
-               {"model" "llama3.2:1b" "prompt" prompt "stream" false
-                "options" {"num_predict" 80 "temperature" 0.7}})]
+;; 클론 ID → 개인 모델명 매핑
+(defn clone-model [clone-id]
+  (cond
+    (= clone-id 1)  "village-guardian"
+    (= clone-id 2)  "village-leader"
+    (= clone-id 3)  "village-analyzer"
+    (= clone-id 4)  "village-researcher"
+    (= clone-id 5)  "village-explorer"
+    (= clone-id 6)  "village-creator"
+    (= clone-id 7)  "village-communicator"
+    (= clone-id 8)  "village-integrator"
+    (= clone-id 9)  "village-beta1"
+    (= clone-id 10) "village-beta2"
+    "exaone3.5:2.4b"))
+
+(defn ollama-call [model prompt]
+  (let [tmp    "/tmp/ollama-req.json"
+        body   (json-stringify {"model" model "prompt" prompt "stream" false
+                                 "options" {"num_predict" 80 "temperature" 0.7}})
+        _      (file_write tmp body)
+        result (shell (str "curl -s --max-time 30 -X POST "
+                            "-H 'Content-Type: application/json' "
+                            "-d @" tmp " "
+                            OLLAMA "/api/generate"))
+        resp   (if (= result nil) nil (json-parse result))]
     (do
-      (println (str "[ollama] status=" (get res "status") " err=" (get res "error")))
-      (get (get res "data") "response"))))
+      (println (str "[ollama:" model "]"))
+      (if (= resp nil) nil (get resp "response")))))
+
+(defn ollama-ask [prompt]
+  (ollama-call "exaone3.5:2.4b" prompt))
+
+(defn ollama-ask-clone [clone-id prompt]
+  (let [nums (extract_numbers (str clone-id))
+        cid  (if (> (length nums) 0) (* 1 (nth nums 0)) 0)]
+    (ollama-call (clone-model cid) prompt)))
 
 (defn interview-history-str [rows]
   (if (= (length rows) 0)
@@ -520,7 +550,7 @@
               "위 상태와 이전 인터뷰 맥락을 바탕으로 " cname "의 입장에서 한국어로 2~3문장 이내로 솔직하게 대답해라. "
               "이전 인터뷰에서 했던 말과 일관성을 유지하되, 현재 욕구 상태를 반영해라. "
               "자기 자신을 3인칭으로 부르지 말고, 1인칭으로 말해라.")
-            answer (ollama-ask ctx)
+            answer (ollama-ask-clone id ctx)
             ;; 유효한 답변만 기억에 저장 (null/빈 응답 제외)
             _ (if (not (= answer nil))
                 (db_insert DB "clone_memories" {
@@ -652,7 +682,7 @@
                       "상황: " trig-str "\n\n"
                       "지금 이 순간 혼자 속으로 떠오르는 말을 1~2문장으로 써라. "
                       "1인칭 한국어. 솔직하게. 꾸밈없이.")
-                answer (ollama-ask ctx)]
+                answer (ollama-ask-clone cid ctx)]
             (if (not (= answer nil))
               (do
                 (db_insert db "clone_memories" {
