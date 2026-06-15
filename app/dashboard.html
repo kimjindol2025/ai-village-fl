@@ -63,6 +63,26 @@
   .section-body { padding: 12px 16px; max-height: 340px; overflow-y: auto; }
   .section-body::-webkit-scrollbar { width: 4px; }
   .section-body::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+  /* ── 사회 구조 거울 ── */
+  .net-summary { display:flex; gap:16px; margin-bottom:6px; }
+  .net-metric { flex:1; }
+  .net-metric-label { font-size:11px; color:var(--muted); margin-bottom:4px; }
+  .net-metric-val { font-size:20px; font-weight:700; }
+  .gini-gauge { height:8px; background:var(--border); border-radius:999px; overflow:hidden; margin:6px 0; }
+  .gini-fill { height:100%; background:linear-gradient(90deg,var(--green),#f59e0b,var(--red)); border-radius:999px; }
+  .iso-warn { background:rgba(239,68,68,0.12); color:var(--red); padding:6px 10px; border-radius:6px; font-size:12px; margin:10px 0; }
+  .iso-ok { color:var(--green); font-size:12px; margin:10px 0; }
+  .net-sub { font-size:11px; color:var(--muted); margin:12px 0 4px; }
+  .hub-row { display:flex; align-items:center; gap:8px; margin:3px 0; }
+  .hub-name { width:64px; font-size:12px; }
+  .hub-bar { flex:1; height:14px; background:var(--border); border-radius:4px; overflow:hidden; }
+  .hub-fill { height:100%; background:var(--email); border-radius:4px; }
+  .hub-fill.iso { background:var(--red); }
+  .hub-val { width:56px; text-align:right; font-size:12px; color:var(--muted); }
+  .pair-row { display:flex; justify-content:space-between; font-size:12px; padding:2px 0; }
+  .pair-row.pos span:last-child { color:var(--green); }
+  .pair-row.neg span:last-child { color:var(--red); }
+  .pair-empty { font-size:12px; color:var(--muted); font-style:italic; }
 
   /* 클론 카드 */
   .clone-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
@@ -464,6 +484,17 @@
 <div id="tab-dashboard" class="tab-panel active">
 <div class="layout">
 
+  <!-- 사회 구조 거울 -->
+  <div class="section">
+    <div class="section-title">🪞 사회 구조 거울 <span class="cnt" id="net-gini">–</span></div>
+    <div class="section-body">
+      <div id="net-summary" class="net-summary"></div>
+      <div id="net-isolated"></div>
+      <div id="net-hubs"></div>
+      <div id="net-pairs"></div>
+    </div>
+  </div>
+
   <!-- 클론 현황 -->
   <div class="section">
     <div class="section-title">👥 클론 현황 <span class="cnt" id="clone-cnt">0</span></div>
@@ -667,6 +698,58 @@ const PERSONA_SHORT = {
   RESEARCHER:'연구자', EXPLORER:'탐험가', CREATOR:'창작자',
   COMMUNICATOR:'소통자', INTEGRATOR:'통합자'
 };
+
+// ── 사회 구조 거울 ───────────────────────────────────
+async function loadNetwork() {
+  const d = await fetch(API + '/network').then(r=>r.json()).catch(()=>null);
+  if (!d) return;
+  const ineq = d.inequality || {};
+  const hubs = d.hubs || [];
+  const isolated = d.isolated || [];
+  const tops = d.top_pairs || [];
+  const negs = d.negative_pairs || [];
+  const short = n => (n||'').replace('클론_','');
+
+  document.getElementById('net-gini').textContent = 'Gini ' + (ineq.gini ?? '–');
+
+  const giniPct = Math.round((ineq.gini||0) * 100);
+  document.getElementById('net-summary').innerHTML = `
+    <div class="net-metric">
+      <div class="net-metric-label">상위 3명 메시지 독점</div>
+      <div class="net-metric-val">${ineq.top3_pct ?? '–'}%</div>
+    </div>
+    <div class="net-metric">
+      <div class="net-metric-label">불평등 지수 (Gini)</div>
+      <div class="gini-gauge"><div class="gini-fill" data-w="${giniPct}"></div></div>
+      <div class="net-metric-val">${ineq.gini ?? '–'}</div>
+    </div>`;
+
+  document.getElementById('net-isolated').innerHTML = isolated.length
+    ? `<div class="iso-warn">🕳 고립 노드 ${isolated.length}명: ${isolated.map(i=>`${short(i.name)} (${fmtNum(i.recv)})`).join(', ')}</div>`
+    : `<div class="iso-ok">✅ 고립 노드 없음</div>`;
+
+  const maxRecv = Math.max(...hubs.map(h=>h.recv||0), 1);
+  document.getElementById('net-hubs').innerHTML = '<div class="net-sub">📨 메시지 수신 (허브-주변부)</div>' +
+    hubs.map(h => {
+      const pct = Math.round((h.recv/maxRecv)*100);
+      const iso = isolated.some(i=>i.name===h.name);
+      return `<div class="hub-row">
+        <span class="hub-name">${short(h.name)}</span>
+        <div class="hub-bar"><div class="hub-fill ${iso?'iso':''}" data-w="${pct}"></div></div>
+        <span class="hub-val">${fmtNum(h.recv)}</span>
+      </div>`;
+    }).join('');
+
+  const pairHtml = (arr, cls, empty) => arr.length
+    ? arr.map(p=>`<div class="pair-row ${cls}"><span>${short(p.f)} → ${short(p.t)}</span><span>${fmtNum(p.w)}</span></div>`).join('')
+    : `<div class="pair-empty">${empty}</div>`;
+  document.getElementById('net-pairs').innerHTML =
+    '<div class="net-sub">💞 최강 관계</div>' + pairHtml(tops, 'pos', '없음') +
+    '<div class="net-sub">⚔ 갈등 관계</div>' + pairHtml(negs, 'neg', '갈등 없음 (LLM 중재 입력 부재)');
+
+  applyDynStyles(document.getElementById('net-summary'));
+  applyDynStyles(document.getElementById('net-hubs'));
+}
 
 // ── 클론 카드 ─────────────────────────────────────────
 async function loadClones() {
@@ -1187,6 +1270,7 @@ async function refreshAll() {
   dot.classList.add('spin');
   await Promise.allSettled([
     checkHealth(),
+    loadNetwork(),
     loadClones(),
     loadWork(),
     loadLeaderboard(),
