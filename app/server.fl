@@ -50,6 +50,8 @@
 (bank-ensure-tables DB)
 ;; 자기 루프 시스템 초기화
 (self-ensure-table DB)
+;; 마을 뉴스 + 갈등 시스템 초기화
+(news-ensure-table DB)
 ;; 월급 중지 (학교 졸업 후 직장 배정 시 재개)
 (db_exec DB "INSERT OR REPLACE INTO village_config(key,value) VALUES('wages_paused','1')" [])
 
@@ -239,6 +241,10 @@
     "summary"     (msg-inbox-summary DB)
   }))
 
+;; 마을 뉴스 — 최근 40건
+(defn handle-news [req]
+  (server_json {"news" (news-recent DB 40)}))
+
 ;; ── 기타 핸들러 ──────────────────────────────────────
 
 (defn handle-dashboard [req]
@@ -392,6 +398,7 @@
 (server_get  "/relations"      "handle-relations")
 (server_get  "/clone-detail/:id" "handle-clone-detail-full")
 (server_get  "/inbox-activity"  "handle-inbox-activity")
+(server_get  "/news"            "handle-news")
 (server_post "/tick"            "handle-tick")
 (server_get  "/health"          "handle-health")
 ;; 관리자

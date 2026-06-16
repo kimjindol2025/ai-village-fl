@@ -1,0 +1,98 @@
+;; conflict-store.fl — 갈등 폭발 + 마을 뉴스
+
+(defn news-ensure-table [db]
+  (db_exec db "CREATE TABLE IF NOT EXISTS village_news (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    type       TEXT NOT NULL,
+    headline   TEXT NOT NULL,
+    detail     TEXT,
+    clone_a    INTEGER,
+    clone_b    INTEGER,
+    created_at TEXT NOT NULL
+  )" [])
+  (db_exec db "CREATE INDEX IF NOT EXISTS idx_news_type ON village_news(type, id)" []))
+
+(defn news-add [db type headline detail cid-a cid-b]
+  (db_insert db "village_news" {
+    "type"       type
+    "headline"   headline
+    "detail"     detail
+    "clone_a"    cid-a
+    "clone_b"    cid-b
+    "created_at" (now_iso)
+  }))
+
+(defn news-recent [db n]
+  (db_query db
+    "SELECT vn.*, ca.name name_a, cb.name name_b
+     FROM village_news vn
+     LEFT JOIN clones ca ON ca.id=vn.clone_a
+     LEFT JOIN clones cb ON cb.id=vn.clone_b
+     ORDER BY vn.id DESC LIMIT ?" [n]))
+
+;; ── 갈등 폭발 ─────────────────────────────────────────
+;; 호감 < -150 쌍 → 3% 확률로 충돌 이벤트
+(defn conflict-tick [db clones]
+  (let [hot-pairs (db_query db
+        "SELECT cm.clone_id cid_a, cm.target_id cid_b,
+                SUM(cm.weight) score,
+                ca.name name_a, cb.name name_b
+         FROM clone_memories cm
+         JOIN clones ca ON ca.id=cm.clone_id
+         JOIN clones cb ON cb.id=cm.target_id
+         WHERE cm.clone_id<>cm.target_id
+         GROUP BY cm.clone_id, cm.target_id
+         HAVING SUM(cm.weight) < -150
+         ORDER BY SUM(cm.weight) ASC" [])]
+    (map (fn [pair]
+      (if (< (rand-int 100) 3)
+        (let [cid-a  (* 1 (get pair "cid_a"))
+              cid-b  (* 1 (get pair "cid_b"))
+              name-a (get pair "name_a")
+              name-b (get pair "name_b")
+              score  (* 1 (get pair "score"))
+              ;; 충돌 유형
+              kind   (cond
+                (< score -500) "폭발"
+                (< score -300) "충돌"
+                "마찰")
+              icon   (cond (= kind "폭발") "💥" (= kind "충돌") "⚡" "😤")
+              headline (str icon " " name-a " × " name-b " — " kind " 발생! (호감" score ")")
+              detail   (str name-a "와(과) " name-b "의 누적된 갈등이 폭발했다."
+                            " 마을 전체가 긴장했다.")]
+          (do
+            ;; 양쪽 불안 상승 + 호감 추가 하락
+            (db_exec db "UPDATE clone_needs SET anxiety=MIN(100,anxiety+20) WHERE clone_id=?" [cid-a])
+            (db_exec db "UPDATE clone_needs SET anxiety=MIN(100,anxiety+15) WHERE clone_id=?" [cid-b])
+            (db_exec db "INSERT INTO clone_memories(clone_id,target_id,event_type,weight,detail,created_at)
+                         VALUES(?,?,'conflict',-50,?,?)" [cid-a cid-b (str kind "으로 사이 더 나빠짐") (now_iso)])
+            (db_exec db "INSERT INTO clone_memories(clone_id,target_id,event_type,weight,detail,created_at)
+                         VALUES(?,?,'conflict',-30,?,?)" [cid-b cid-a "갈등에 휘말림" (now_iso)])
+            ;; 마을 뉴스 등록
+            (news-add db "conflict" headline detail cid-a cid-b)
+            ;; 주변 클론들 불안 +5 (목격 효과)
+            (map (fn [c]
+              (let [cid (* 1 (get c "id"))]
+                (if (and (not (= cid cid-a)) (not (= cid cid-b)))
+                  (db_exec db "UPDATE clone_needs SET anxiety=MIN(100,anxiety+5) WHERE clone_id=?" [cid])
+                  nil)))
+              clones)
+            (println (str "  " headline))))
+        nil))
+    hot-pairs)))
+
+;; ── 감정 전파 ─────────────────────────────────────────
+;; 수신자가 메시지 읽을 때 발신자 불안의 일부가 전달됨
+(defn spread-anxiety [db receiver-id sender-id channel]
+  (let [sender-needs (db_query db "SELECT anxiety FROM clone_needs WHERE clone_id=?" [sender-id])
+        s-anxi (if (> (length sender-needs) 0) (* 1.0 (get (nth sender-needs 0) "anxiety")) 0.0)
+        ;; 채널별 전파율 (전화 > 이메일 > SNS)
+        rate   (cond (= channel "phone") 0.25
+                     (= channel "email") 0.12
+                     0.04)
+        delta  (* s-anxi rate)]
+    (if (> delta 1.0)
+      (do
+        (db_exec db "UPDATE clone_needs SET anxiety=MIN(100,anxiety+?) WHERE clone_id=?" [delta receiver-id])
+        delta)
+      0.0)))

@@ -448,6 +448,23 @@
   .d-tab.active { background:#6366f1; color:#fff; border-color:#6366f1; }
   .d-tab-panel { display:none; }
   .d-tab-panel.active { display:block; }
+
+  /* 마을 뉴스 */
+  .news-item { background:var(--bg); border-radius:8px; padding:10px 14px; margin-bottom:7px;
+               border-left:3px solid var(--border); }
+  .news-item.conflict { border-color:#ef4444; }
+  .news-item.school   { border-color:#22c55e; }
+  .news-item.work     { border-color:#3b82f6; }
+  .news-item.system   { border-color:#8b5cf6; }
+  .news-head { display:flex; align-items:center; gap:7px; margin-bottom:4px; }
+  .news-headline { font-size:13px; font-weight:600; flex:1; }
+  .news-detail { font-size:12px; color:#94a3b8; line-height:1.5; }
+  .news-time { font-size:10px; color:var(--muted); flex-shrink:0; }
+  .news-type-badge { font-size:10px; font-weight:700; padding:1px 6px; border-radius:4px; }
+  .nt-conflict { background:#450a0a; color:#fca5a5; }
+  .nt-school   { background:#14532d; color:#86efac; }
+  .nt-work     { background:#1e3a5f; color:#93c5fd; }
+  .nt-system   { background:#2e1065; color:#c4b5fd; }
 </style>
 </head>
 <body>
@@ -662,6 +679,14 @@
       <div id="bank-loans-list"></div>
       <div style="font-size:10px;color:var(--muted);margin:8px 0 4px">최근 이자 지급</div>
       <div id="bank-interest-log"></div>
+    </div>
+  </div>
+
+  <!-- 마을 뉴스 -->
+  <div class="section full-feed">
+    <div class="section-title">📰 마을 뉴스 <span class="cnt" id="news-cnt">0</span></div>
+    <div class="section-body sb-420">
+      <div id="news-feed"></div>
     </div>
   </div>
 
@@ -1844,6 +1869,30 @@ async function loadSchool() {
   }).join('');
 }
 
+// ── 마을 뉴스 ──────────────────────────────────────────
+async function loadNews() {
+  const r = await fetch(API + '/news').then(r=>r.json()).catch(()=>({news:[]}));
+  const items = r.news || [];
+  document.getElementById('news-cnt').textContent = items.length + '건';
+  if (!items.length) {
+    document.getElementById('news-feed').innerHTML = '<div class="c-muted-xs">아직 뉴스 없음 — 갈등이 터지면 여기 나타납니다</div>';
+    return;
+  }
+  const typeMap = {conflict:'갈등', school:'학교', work:'직업', system:'시스템'};
+  const typeClass = t => ({conflict:'nt-conflict',school:'nt-school',work:'nt-work',system:'nt-system'}[t]||'nt-system');
+  document.getElementById('news-feed').innerHTML = items.map(n => {
+    const detail = n.detail ? `<div class="news-detail">${n.detail}</div>` : '';
+    return `<div class="news-item ${n.type||'system'}">
+      <div class="news-head">
+        <span class="news-type-badge ${typeClass(n.type)}">${typeMap[n.type]||n.type}</span>
+        <span class="news-headline">${n.headline||''}</span>
+        <span class="news-time">${timeAgo(n.created_at)}</span>
+      </div>
+      ${detail}
+    </div>`;
+  }).join('');
+}
+
 async function refreshAll() {
   const dot = document.getElementById('refresh-dot');
   dot.classList.add('spin');
@@ -1865,6 +1914,7 @@ async function refreshAll() {
     loadSchool(),
     loadRelations(),
     loadBank(),
+    loadNews(),
   ]);
   dot.classList.remove('spin');
 }

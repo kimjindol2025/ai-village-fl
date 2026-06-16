@@ -14,6 +14,7 @@
 (load "../lib/school-store.fl")
 (load "../lib/bank-store.fl")
 (load "../lib/self-store.fl")
+(load "../lib/conflict-store.fl")
 
 ;; ── 학교 단어 사용 마킹 helper ─────────────────────
 (defn mark-words-used [db clone-id words]
@@ -282,6 +283,14 @@
                 (needs-satisfy db cid "loneliness" lon-relief)
                 (println (str "  [읽기] " cname " ← " from-name
                               " [" channel "] 외로움 -" (floor lon-relief)))))
+            ;; ① ‑ 감정 전파: 발신자 불안 일부가 수신자에게 전달됨
+            (if (not (= from-id nil))
+              (let [spread (spread-anxiety db cid from-id channel)]
+                (if (> spread 1.5)
+                  (println (str "  [😰전파] " from-name "→" cname
+                                " 불안+" (floor spread) " (" channel ")"))
+                  nil))
+              nil)
             ;; ② 기억 기록 (SNS 제외)
             (if (not (= channel "sns"))
               (memory-add db cid from-id "received" 5
@@ -408,4 +417,7 @@
             (println "[자기루프🔄] 각 클론 자기 기억 읽는 중...")
             (map (fn [c] (self-reflect db (get c "id") nbtick)) clones))
           nil))
+      ;; 매 틱 갈등 체크 — 적대 쌍 3% 확률 폭발
+      (println "[갈등체크⚡] 적대 쌍 스캔...")
+      (conflict-tick db clones)
       (println "[tick] 완료"))))
