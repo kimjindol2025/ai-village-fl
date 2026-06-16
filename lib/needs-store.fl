@@ -268,14 +268,12 @@
 
 ;; 행동 1건마다 호출 — 응원 shield 틱이면 증가 스킵
 (defn fatigue-add [db clone-id amount]
-  (let [tick-rows (db_query db "SELECT CAST(value AS INTEGER) as v FROM village_config WHERE key='bank_tick'" [])
-        tick      (if (> (length tick-rows) 0) (* 1 (get (nth tick-rows 0) "v")) 0)
-        shield    (db_query db
-                    "SELECT id FROM clone_memories
-                     WHERE clone_id=? AND target_id=? AND event_type='cheer_shield'
-                     AND detail=? ORDER BY id DESC LIMIT 1"
-                    [clone-id clone-id (str "tick:" tick)])]
-    (if (> (length shield) 0)
+  (let [tick-rows    (db_query db "SELECT CAST(value AS INTEGER) as v FROM village_config WHERE key='bank_tick'" [])
+        tick         (if (> (length tick-rows) 0) (* 1 (get (nth tick-rows 0) "v")) 0)
+        shield-rows  (db_query db "SELECT CAST(value AS INTEGER) as v FROM village_config WHERE key=?"
+                       [(str "shield_" clone-id)])
+        shield-tick  (if (> (length shield-rows) 0) (* 1 (get (nth shield-rows 0) "v")) -1)]
+    (if (= shield-tick tick)
       nil
       (let [cur (fatigue-get db clone-id)]
         (fatigue-set db clone-id (clamp100 (+ cur amount)))))))

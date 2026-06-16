@@ -67,20 +67,20 @@
                         full-msg (str fname ": " msg-txt)]
                     (do
                       (msg-send db fid cid "phone" nil full-msg)
-                      (db_exec db "UPDATE clone_fatigue SET level=MAX(0,level-5) WHERE clone_id=?" [cid])
+                      (db_exec db "UPDATE clone_fatigue SET level=MAX(0,level-7) WHERE clone_id=?" [cid])
                       (db_exec db "UPDATE clone_needs SET
-                                     ambition   = MIN(100, ambition+5),
-                                     loneliness = MAX(0, loneliness-10)
+                                     ambition   = MIN(100, ambition+7),
+                                     loneliness = MAX(0, loneliness-13)
                                    WHERE clone_id=?" [cid])
                       (memory-add db fid cid "cheer" 3
                         (str "tick:" tick " 응원메시지 전송"))
                       (memory-add db cid fid "cheered" 8
                         (str "힘들 때 응원해줬다 (tick:" tick ")"))
-                      ;; 이번 틱 피로도 패스용 shield
-                      (memory-add db cid cid "cheer_shield" 0
-                        (str "tick:" tick))
+                      ;; 이번 틱 피로도 패스용 shield (village_config에 저장)
+                      (db_exec db "INSERT OR REPLACE INTO village_config(key,value) VALUES(?,?)"
+                        [(str "shield_" cid) (str tick)])
                       (println (str "  [💌응원] " fname "→" cname
-                                    " 피로-5 야망+5 외로움-10 🛡️피로패스"))))
+                                    " 피로-7 야망+7 외로움-13 🛡️피로패스"))))
                   nil))))
           nil)))
     clones)))
