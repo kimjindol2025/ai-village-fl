@@ -366,10 +366,11 @@
               (if (< (rand-int 100) shop-pct)
                 (shop-tick-one db clone)
                 nil))
-            ;; 매 틱 학교: 배정 7단어 유지 + 퀴즈 + 시험 발동
+            ;; 매 틱 학교: 배정 7단어 유지 + 퀴즈 + cursor 순환 루프 + 시험 발동
             (let [cname    (get clone "name")
                   fat-lvl  (fatigue-get db cid)
                   _assign  (school-assign db cid)
+                  _loop    (school-loop-tick db cid cname fat-lvl)
                   results  (school-quiz-tick db cid persona fat-lvl)
                   grads    (filter (fn [r] (= (get r "grad") 1)) results)
                   exam     (school-try-exam db cid persona fat-lvl)]

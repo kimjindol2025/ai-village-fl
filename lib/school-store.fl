@@ -414,22 +414,26 @@
         (println "[학교] 고등2(에세이 20개) 시드 완료"))
       nil))))
 
-;; ── 성격·피로도 기반 정답률 ──────────────────────────
+;; ── 욕구·피로도 기반 정답률 ──────────────────────────
+;; 성격 ≠ 지능 — 현재 상태(야망·호기심·외로움)가 학습 결정
 
-(defn quiz-base-rate [personality]
-  (cond
-    (= personality "RESEARCHER")   90
-    (= personality "ANALYZER")     85
-    (= personality "GUARDIAN")     80
-    (= personality "INTEGRATOR")   78
-    (= personality "LEADER")       75
-    (= personality "EXPLORER")     72
-    (= personality "CREATOR")      70
-    (= personality "COMMUNICATOR") 68
-    75))
+(defn quiz-correct-rate-full [db clone-id fat-level]
+  (let [needs-rows (db_query db "SELECT ambition, curiosity, loneliness FROM clone_needs WHERE clone_id=?" [clone-id])
+        ambi (if (> (length needs-rows) 0) (* 1.0 (get (nth needs-rows 0) "ambition"))  50.0)
+        curi (if (> (length needs-rows) 0) (* 1.0 (get (nth needs-rows 0) "curiosity")) 50.0)
+        lone (if (> (length needs-rows) 0) (* 1.0 (get (nth needs-rows 0) "loneliness")) 50.0)
+        ;; 기본 75% + 야망 보너스 + 호기심 보너스 - 외로움 패널티
+        bonus-ambi (if (>= ambi 50.0) 5 0)
+        bonus-curi (if (>= curi 50.0) 5 0)
+        pen-lone   (if (>= lone 70.0) -10 0)
+        ;; 피로도 패널티 (기존 유지)
+        pen-fat    (- 0 (floor (* fat-level 0.25)))
+        rate       (+ 75 bonus-ambi bonus-curi pen-lone pen-fat)]
+    (max 20 (min 95 rate))))
 
+;; 하위 호환 — school-quiz-tick에서 personality/fat만 넘기는 구버전 호출 대비
 (defn quiz-correct-rate [personality fat-level]
-  (max 20 (- (quiz-base-rate personality) (floor (* fat-level 0.30)))))
+  (max 20 (- 75 (floor (* fat-level 0.25)))))
 
 ;; ── 단어 배정: 현재 stage에서 7개 유지 ───────────────
 
@@ -480,7 +484,7 @@
 
 (defn school-quiz-tick [db clone-id personality fat-level]
   (let [cur-stage (school-get-stage db clone-id)
-        rate      (quiz-correct-rate personality fat-level)]
+        rate      (quiz-correct-rate-full db clone-id fat-level)]
     (if (= cur-stage nil)
       []
       (let [active (db_query db
@@ -745,3 +749,48 @@
      FROM clones c
      LEFT JOIN school_exams e ON e.clone_id=c.id
      GROUP BY c.id ORDER BY exams_taken DESC, s32 DESC NULLS LAST" []))
+
+;; ── 틱당 학습 루프: cursor가 ㄱ→ㄴ→ㄷ처럼 단어 순환 ──────
+;; 배정된 전체 단어를 인덱스로 돌면서 매 틱 1개씩 복습
+(defn school-loop-tick [db clone-id cname fat-level]
+  (let [all-words (db_query db
+          "SELECT sl.id, sc.content as word, sl.mastery_recent, sl.quiz_count, sl.graduated
+           FROM school_log sl
+           JOIN school_curriculum sc ON sc.id=sl.curriculum_id
+           WHERE sl.clone_id=? ORDER BY sl.id" [clone-id])
+        total (length all-words)]
+    (if (= total 0)
+      nil
+      (let [cr-rows (db_query db "SELECT CAST(value AS INTEGER) as v FROM village_config WHERE key=?"
+                      [(str "lc_" clone-id)])
+            cursor  (if (> (length cr-rows) 0) (* 1 (get (nth cr-rows 0) "v")) 0)
+            idx     (- cursor (* (floor (/ cursor total)) total))
+            item    (nth all-words idx)
+            lid     (* 1 (get item "id"))
+            word    (get item "word")
+            old-m   (* 1.0 (get item "mastery_recent"))
+            qc      (* 1 (get item "quiz_count"))
+            was-grad (* 1 (get item "graduated"))
+            rate    (quiz-correct-rate-full db clone-id fat-level)
+            is-ok   (< (rand-int 100) rate)
+            new-qc  (+ qc 1)
+            new-m   (min 99.0 (+ (* old-m 0.9) (if is-ok 10.0 0.0)))
+            new-grad (if (and (>= new-m 90.0) (>= new-qc 10)) 1 0)]
+        (do
+          (db_exec db
+            "UPDATE school_log
+             SET quiz_count=?, mastery_recent=?,
+                 correct      = correct + ?,
+                 wrong        = wrong + ?,
+                 graduated    = CASE WHEN ?=1 THEN 1 ELSE graduated END,
+                 graduated_at = CASE WHEN ?=1 AND graduated=0 THEN ? ELSE graduated_at END,
+                 last_quiz_at = ?
+             WHERE id=?"
+            [new-qc new-m (if is-ok 1 0) (if is-ok 0 1)
+             new-grad new-grad (now_iso) (now_iso) lid])
+          (db_exec db "INSERT OR REPLACE INTO village_config(key,value) VALUES(?,?)"
+            [(str "lc_" clone-id) (str (+ cursor 1))])
+          (println (str "  [📖] " cname " [" (+ idx 1) "/" total "] " word
+                        " " (if is-ok "✓" "✗")
+                        " 숙련" (floor new-m) "%"
+                        (if (and (= new-grad 1) (= was-grad 0)) " 🎯졸업!" ""))))))))
