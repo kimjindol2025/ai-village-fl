@@ -250,6 +250,9 @@
 (defn handle-dashboard [req]
   (server_html (file_read "/home/kim/바탕화면/kim/ai-village-fl/app/dashboard.html")))
 
+(defn handle-village [req]
+  (server_html (file_read "/home/kim/바탕화면/kim/ai-village-fl/app/village.html")))
+
 (defn handle-tick [req]
   (do
     (village-tick DB)
@@ -302,6 +305,7 @@
       "bank_logs" bank-total
       "shop_logs" shop-total
       "memories" {"total" mem-total "positive" mem-pos "negative" mem-neg}
+      "bank_tick" (* 1 (get (nth (db_query DB "SELECT CAST(value AS INTEGER) as v FROM village_config WHERE key='bank_tick'" []) 0) "v"))
     })))
 
 (defn handle-admin-fatigue-reset [req]
@@ -399,6 +403,7 @@
 (server_get  "/clone-detail/:id" "handle-clone-detail-full")
 (server_get  "/inbox-activity"  "handle-inbox-activity")
 (server_get  "/news"            "handle-news")
+(server_get  "/village"         "handle-village")
 (server_post "/tick"            "handle-tick")
 (server_get  "/health"          "handle-health")
 ;; 관리자

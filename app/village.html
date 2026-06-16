@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>빌리지 — AI 클론 마을 실험 연재</title>
+<style>
+  :root {
+    --bg: #0e0e12;
+    --surface: #16161e;
+    --surface2: #1e1e2a;
+    --border: #2a2a3a;
+    --text: #e0e0f0;
+    --muted: #7070a0;
+    --accent: #7c6ff7;
+    --green: #4ade80;
+    --red: #f87171;
+    --yellow: #facc15;
+    --orange: #fb923c;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--text); font-family: 'Pretendard', 'Apple SD Gothic Neo', sans-serif; }
+
+  /* 헤더 */
+  header {
+    background: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%);
+    padding: 60px 24px 40px;
+    text-align: center;
+    border-bottom: 1px solid var(--border);
+    position: relative;
+    overflow: hidden;
+  }
+  header::before {
+    content: '';
+    position: absolute; inset: 0;
+    background: radial-gradient(circle at 50% 0%, rgba(124,111,247,0.15) 0%, transparent 60%);
+  }
+  .village-title { font-size: 3.5rem; font-weight: 900; letter-spacing: -2px; position: relative; }
+  .village-title span { color: var(--accent); }
+  .village-sub { color: var(--muted); margin-top: 12px; font-size: 1rem; position: relative; }
+  .live-badge {
+    display: inline-flex; align-items: center; gap: 6px;
+    background: rgba(74,222,128,0.1); border: 1px solid rgba(74,222,128,0.3);
+    color: var(--green); padding: 4px 12px; border-radius: 20px;
+    font-size: 0.75rem; font-weight: 600; margin-top: 16px; position: relative;
+  }
+  .live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); animation: pulse 1.5s infinite; }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.3} }
+
+  /* 레이아웃 */
+  .wrap { max-width: 1100px; margin: 0 auto; padding: 40px 24px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3,1fr); gap: 16px; }
+  @media(max-width:768px) { .grid2,.grid3 { grid-template-columns: 1fr; } }
+
+  /* 섹션 */
+  .section { margin-bottom: 40px; }
+  .section-title {
+    font-size: 0.75rem; font-weight: 700; letter-spacing: 2px;
+    color: var(--muted); text-transform: uppercase; margin-bottom: 16px;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .section-title::after { content:''; flex:1; height:1px; background:var(--border); }
+
+  /* 카드 */
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 20px; }
+  .card:hover { border-color: var(--accent); transition: border-color 0.2s; }
+
+  /* 클론 카드 */
+  .clone-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px,1fr)); gap: 12px; }
+  .clone-card {
+    background: var(--surface2); border: 1px solid var(--border);
+    border-radius: 10px; padding: 16px; cursor: pointer;
+    transition: all 0.2s;
+  }
+  .clone-card:hover { border-color: var(--accent); transform: translateY(-2px); }
+  .clone-name { font-weight: 700; font-size: 0.95rem; margin-bottom: 4px; }
+  .clone-type { font-size: 0.7rem; color: var(--muted); margin-bottom: 12px; }
+  .bar-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+  .bar-label { font-size: 0.65rem; color: var(--muted); width: 28px; }
+  .bar-bg { flex: 1; height: 4px; background: var(--border); border-radius: 2px; }
+  .bar-fill { height: 100%; border-radius: 2px; transition: width 0.5s; }
+  .bar-val { font-size: 0.65rem; color: var(--muted); width: 24px; text-align: right; }
+
+  /* 뉴스 */
+  .news-item {
+    display: flex; gap: 12px; padding: 12px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .news-item:last-child { border-bottom: none; }
+  .news-icon { font-size: 1.2rem; flex-shrink: 0; }
+  .news-text { font-size: 0.85rem; line-height: 1.5; }
+  .news-time { font-size: 0.7rem; color: var(--muted); margin-top: 2px; }
+
+  /* 연재 목록 */
+  .blog-list { display: flex; flex-direction: column; gap: 0; }
+  .blog-item {
+    display: flex; align-items: center; gap: 12px;
+    padding: 12px 0; border-bottom: 1px solid var(--border);
+    text-decoration: none; color: var(--text);
+    transition: color 0.15s;
+  }
+  .blog-item:hover { color: var(--accent); }
+  .blog-num {
+    font-size: 0.7rem; color: var(--muted); font-weight: 700;
+    width: 28px; flex-shrink: 0; font-variant-numeric: tabular-nums;
+  }
+  .blog-title { font-size: 0.9rem; }
+  .blog-tag {
+    margin-left: auto; font-size: 0.65rem; padding: 2px 8px;
+    border-radius: 10px; background: rgba(124,111,247,0.15);
+    color: var(--accent); white-space: nowrap;
+  }
+
+  /* 통계 */
+  .stat-grid { display: grid; grid-template-columns: repeat(4,1fr); gap: 12px; }
+  @media(max-width:600px){ .stat-grid { grid-template-columns: repeat(2,1fr); } }
+  .stat-card { background: var(--surface2); border-radius: 10px; padding: 16px; text-align: center; }
+  .stat-val { font-size: 1.8rem; font-weight: 800; color: var(--accent); }
+  .stat-label { font-size: 0.7rem; color: var(--muted); margin-top: 4px; }
+
+  /* 관계 리더보드 */
+  .rel-row { display: flex; align-items: center; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .rel-row:last-child { border-bottom: none; }
+  .rel-names { font-size: 0.85rem; }
+  .rel-score { font-size: 0.85rem; font-weight: 700; }
+  .pos { color: var(--green); }
+  .neg { color: var(--red); }
+
+  /* 틱 카운터 */
+  .tick-bar {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 8px; padding: 10px 16px;
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 24px; font-size: 0.8rem; color: var(--muted);
+  }
+  .tick-num { font-size: 1.1rem; font-weight: 800; color: var(--text); }
+
+  footer { text-align: center; padding: 40px; color: var(--muted); font-size: 0.8rem; border-top: 1px solid var(--border); }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="village-title">빌<span>리</span>지</div>
+  <div class="village-sub">AI 클론 10명이 사는 마을 — 실험 연재</div>
+  <div><span class="live-badge"><span class="live-dot"></span>LIVE</span></div>
+</header>
+
+<div class="wrap">
+
+  <!-- 틱 카운터 -->
+  <div class="tick-bar">
+    <span>마을 시간</span>
+    <span>틱 <span class="tick-num" id="tick">—</span></span>
+    <span id="tick-ts" style="font-size:0.7rem"></span>
+  </div>
+
+  <!-- 마을 통계 -->
+  <div class="section">
+    <div class="section-title">마을 현황</div>
+    <div class="stat-grid">
+      <div class="stat-card"><div class="stat-val" id="s-clones">10</div><div class="stat-label">클론</div></div>
+      <div class="stat-card"><div class="stat-val" id="s-msgs">—</div><div class="stat-label">총 메시지</div></div>
+      <div class="stat-card"><div class="stat-val" id="s-grad">—</div><div class="stat-label">졸업 단어</div></div>
+      <div class="stat-card"><div class="stat-val" id="s-news">—</div><div class="stat-label">마을 사건</div></div>
+    </div>
+  </div>
+
+  <!-- 클론들 -->
+  <div class="section">
+    <div class="section-title">클론 현황</div>
+    <div class="clone-grid" id="clone-grid">로딩 중...</div>
+  </div>
+
+  <div class="grid2">
+
+    <!-- 마을 뉴스 -->
+    <div class="section">
+      <div class="section-title">최근 사건</div>
+      <div class="card" id="news-feed">로딩 중...</div>
+    </div>
+
+    <!-- 관계 TOP/BOTTOM -->
+    <div class="section">
+      <div class="section-title">관계 현황</div>
+      <div class="card">
+        <div style="font-size:0.75rem;color:var(--muted);margin-bottom:8px;">친한 사이 TOP 5</div>
+        <div id="rel-top"></div>
+        <div style="font-size:0.75rem;color:var(--muted);margin:16px 0 8px;">적대 관계 TOP 5</div>
+        <div id="rel-bot"></div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- 연재 목록 -->
+  <div class="section">
+    <div class="section-title">연재 목록</div>
+    <div class="card">
+      <div class="blog-list" id="blog-list">
+        <a class="blog-item" href="#"><span class="blog-num">00</span><span class="blog-title">실험의 계보</span><span class="blog-tag">서문</span></a>
+        <a class="blog-item" href="#"><span class="blog-num">01</span><span class="blog-title">마을이 생겼다</span><span class="blog-tag">탄생</span></a>
+        <a class="blog-item" href="#"><span class="blog-num">02</span><span class="blog-title">무시하기 시작했다</span><span class="blog-tag">관계</span></a>
+        <a class="blog-item" href="#"><span class="blog-num">03</span><span class="blog-title">목소리를 줬다</span><span class="blog-tag">메시지</span></a>
+        <a class="blog-item" href="#"><span class="blog-num">04</span><span class="blog-title">기억이 쌓인다</span><span class="blog-tag">기억</span></a>
+        <a class="blog-item" href="#"><span class="blog-num">05</span><span class="blog-title">기억이 행동을 바꾸는가</span><span class="blog-tag">행동</span></a>
+        <a class="blog-item" href="#"><span class="blog-num">06</span><span class="blog-title">일을 시켰다</span><span class="blog-tag">직업</span></a>
+        <a class="blog-item" href="#"><span class="blog-num">07</span><span class="blog-title">학교를 세웠다</span><span class="blog-tag">교육</span></a>
+        <a class="blog-item" href="#"><span class="blog-num">08</span><span class="blog-title">돈이 생겼다</span><span class="blog-tag">경제</span></a>
+        <a class="blog-item" href="#"><span class="blog-num">09</span><span class="blog-title">감정어가 생겼다</span><span class="blog-tag">언어</span></a>
+        <a class="blog-item" href="#"><span class="blog-num">10</span><span class="blog-title">피로해지기 시작했다</span><span class="blog-tag">신체</span></a>
+        <a class="blog-item" href="#"><span class="blog-num">11</span><span class="blog-title">관계가 수치가 됐다</span><span class="blog-tag">관계</span></a>
+        <a class="blog-item" href="#"><span class="blog-num">12</span><span class="blog-title">LLM을 연결했다</span><span class="blog-tag">AI</span></a>
+        <a class="blog-item" href="#"><span class="blog-num">13</span><span class="blog-title">직장을 닫았다</span><span class="blog-tag">제도</span></a>
+        <a class="blog-item" href="#"><span class="blog-num">14</span><span class="blog-title">커리큘럼을 설계했다</span><span class="blog-tag">교육</span></a>
+        <a class="blog-item" href="#"><span class="blog-num">15</span><span class="blog-title">시험을 만들었다</span><span class="blog-tag">교육</span></a>
+        <a class="blog-item" href="#"><span class="blog-num">16</span><span class="blog-title">창작자는 배울 수 없었다</span><span class="blog-tag">버그</span></a>
+        <a class="blog-item" href="#"><span class="blog-num">17</span><span class="blog-title">말이 피로가 됐다</span><span class="blog-tag">감정</span></a>
+        <a class="blog-item" href="#"><span class="blog-num">18</span><span class="blog-title">자기를 알기 시작했다</span><span class="blog-tag">자아</span></a>
+        <a class="blog-item" href="#"><span class="blog-num">19</span><span class="blog-title">갈등이 터졌다</span><span class="blog-tag">사건</span></a>
+        <a class="blog-item" href="#"><span class="blog-num">20</span><span class="blog-title">응원이 도착했다</span><span class="blog-tag">관계</span></a>
+        <a class="blog-item" href="#"><span class="blog-num">21</span><span class="blog-title">클론이 스스로 공부한다</span><span class="blog-tag" style="background:rgba(74,222,128,0.1);color:var(--green)">연재중</span></a>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<footer>빌리지 — 이 마을은 지금도 돌아가고 있다</footer>
+
+<script>
+const API = '';
+
+const PERSONA = {
+  GUARDIAN:'🛡️', LEADER:'👑', ANALYZER:'🔬', RESEARCHER:'📚',
+  EXPLORER:'🧭', CREATOR:'🎨', COMMUNICATOR:'📣', INTEGRATOR:'🤝'
+};
+const BAR_COLOR = {
+  ambition:'#7c6ff7', curiosity:'#38bdf8', loneliness:'#f472b6',
+  anxiety:'#fb923c', fatigue:'#ef4444'
+};
+
+async function j(path) {
+  const r = await fetch(API + path);
+  return r.json();
+}
+
+function bar(label, val, color) {
+  const pct = Math.min(100, Math.max(0, val));
+  return `<div class="bar-row">
+    <span class="bar-label">${label}</span>
+    <div class="bar-bg"><div class="bar-fill" style="width:${pct}%;background:${color}"></div></div>
+    <span class="bar-val">${Math.round(pct)}</span>
+  </div>`;
+}
+
+function timeAgo(iso) {
+  const d = (Date.now() - new Date(iso)) / 1000;
+  if (d < 60) return '방금';
+  if (d < 3600) return Math.floor(d/60) + '분 전';
+  if (d < 86400) return Math.floor(d/3600) + '시간 전';
+  return Math.floor(d/86400) + '일 전';
+}
+
+async function loadAll() {
+  try {
+    const [status, needs, fatigue, news, relations, config] = await Promise.all([
+      j('/status'), j('/needs'), j('/fatigue-all'), j('/news'),
+      j('/relations'), j('/health')
+    ]);
+
+    // 틱
+    const tick = await j('/admin/stats').catch(() => null);
+    document.getElementById('tick').textContent = (await j('/admin/timescale').catch(()=>({tick:'?'}))).tick || '—';
+
+    const clones = status.clones || [];
+    const needsMap = {};
+    (needs.needs || []).forEach(n => needsMap[n.id] = n);
+    const fatMap = {};
+    (fatigue.fatigue || []).forEach(f => fatMap[f.clone_id] = f.level);
+
+    // 통계
+    document.getElementById('s-msgs').textContent =
+      (await j('/feed').catch(()=>({messages:[]}))).messages?.length || '—';
+
+    // 클론 카드
+    const grid = document.getElementById('clone-grid');
+    grid.innerHTML = clones.map(c => {
+      const n = needsMap[c.id] || {};
+      const fat = fatMap[c.id] || 0;
+      const icon = PERSONA[c.personality] || '🤖';
+      return `<div class="clone-card">
+        <div class="clone-name">${icon} ${c.name.replace('클론_','')}</div>
+        <div class="clone-type">${c.personality}</div>
+        ${bar('야망', n.ambition||0, BAR_COLOR.ambition)}
+        ${bar('호기심', n.curiosity||0, BAR_COLOR.curiosity)}
+        ${bar('외로움', n.loneliness||0, BAR_COLOR.loneliness)}
+        ${bar('피로', fat, BAR_COLOR.fatigue)}
+        <div style="font-size:0.65rem;color:#7070a0;margin-top:8px">${c.points?.toLocaleString()}pt · ₩${Math.floor(c.balance||0).toLocaleString()}</div>
+      </div>`;
+    }).join('');
+
+    // 뉴스
+    const newsList = (news.news || []).slice(0, 8);
+    document.getElementById('news-feed').innerHTML = newsList.length
+      ? newsList.map(n => `<div class="news-item">
+          <div class="news-icon">${n.type==='conflict'?'⚡':n.type==='school'?'📚':n.type==='job'?'💼':'📌'}</div>
+          <div>
+            <div class="news-text">${n.headline}</div>
+            <div class="news-time">${timeAgo(n.created_at)}</div>
+          </div>
+        </div>`).join('')
+      : '<div style="color:var(--muted);font-size:0.85rem">아직 사건 없음</div>';
+
+    // 관계
+    const rels = relations.relations || [];
+    const pairs = {};
+    rels.forEach(r => {
+      const key = [Math.min(r.clone_a,r.clone_b), Math.max(r.clone_a,r.clone_b)].join('-');
+      pairs[key] = (pairs[key]||0) + r.score;
+    });
+    // 이름 맵
+    const nameMap = {};
+    clones.forEach(c => nameMap[c.id] = c.name.replace('클론_',''));
+
+    const sorted = Object.entries(pairs)
+      .map(([k,v]) => ({k, v}))
+      .sort((a,b) => b.v - a.v);
+
+    const top5 = sorted.slice(0,5);
+    const bot5 = sorted.filter(x=>x.v<0).slice(-5).reverse();
+
+    document.getElementById('rel-top').innerHTML = top5.map(({k,v}) => {
+      const [a,b] = k.split('-');
+      return `<div class="rel-row">
+        <span class="rel-names">${nameMap[a]||a} ↔ ${nameMap[b]||b}</span>
+        <span class="rel-score pos">+${Math.round(v)}</span>
+      </div>`;
+    }).join('') || '<div style="color:var(--muted);font-size:0.8rem">데이터 없음</div>';
+
+    document.getElementById('rel-bot').innerHTML = bot5.map(({k,v}) => {
+      const [a,b] = k.split('-');
+      return `<div class="rel-row">
+        <span class="rel-names">${nameMap[a]||a} ↔ ${nameMap[b]||b}</span>
+        <span class="rel-score neg">${Math.round(v)}</span>
+      </div>`;
+    }).join('') || '<div style="color:var(--muted);font-size:0.8rem">데이터 없음</div>';
+
+    document.getElementById('tick-ts').textContent = new Date().toLocaleTimeString('ko-KR');
+
+  } catch(e) {
+    console.error(e);
+  }
+}
+
+// 졸업 단어 수 + 뉴스 수
+async function loadStats() {
+  try {
+    const snap = await j('/observe/snapshot').catch(()=>null);
+    if (snap) {
+      document.getElementById('s-grad').textContent = snap.total_graduated || '—';
+    }
+    const news = await j('/news');
+    document.getElementById('s-news').textContent = (news.news||[]).length;
+  } catch(e) {}
+}
+
+// 틱 카운터 직접 가져오기
+async function loadTick() {
+  try {
+    const r = await fetch(API + '/admin/stats');
+    const d = await r.json();
+    document.getElementById('tick').textContent = d.bank_tick || '—';
+  } catch(e) {}
+}
+
+loadAll();
+loadStats();
+loadTick();
+setInterval(loadAll, 15000);
+setInterval(loadTick, 5000);
+</script>
+</body>
+</html>
