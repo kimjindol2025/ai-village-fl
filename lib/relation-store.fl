@@ -1,0 +1,231 @@
+;; relation-store.fl v1.0 — 관계 등급 시스템
+;; 비대칭 관계: A→B 와 B→A 는 독립적
+;; 등급: 최악 < 불편 < 중립 < 친구 < 절친 < 베프
+;; 성격별 변화 배율, streak 기반 이벤트 자동 기록
+
+;; ── 테이블 마이그레이션 ──────────────────────────────
+
+(defn relation-ensure-table [db]
+  (let [cols    (db_query db "PRAGMA table_info(vocab_relations)" [])
+        has-pos (> (length (filter (fn [c] (= (get c "name") "pos_count")) cols)) 0)]
+    (if has-pos nil
+      (do
+        (db_exec db "ALTER TABLE vocab_relations ADD COLUMN pos_count  INTEGER DEFAULT 0" [])
+        (db_exec db "ALTER TABLE vocab_relations ADD COLUMN neg_count  INTEGER DEFAULT 0" [])
+        (db_exec db "ALTER TABLE vocab_relations ADD COLUMN streak     INTEGER DEFAULT 0" [])
+        (db_exec db "ALTER TABLE vocab_relations ADD COLUMN tier       TEXT    DEFAULT '중립'" [])
+        (db_exec db "ALTER TABLE vocab_relations ADD COLUMN tier_since TEXT" [])
+        ;; 기존 score 기반 tier 초기화
+        (db_exec db
+          "UPDATE vocab_relations SET tier = CASE
+             WHEN score >= 2.5  THEN '베프'
+             WHEN score >= 1.0  THEN '절친'
+             WHEN score >= 0.3  THEN '친구'
+             WHEN score >= -0.3 THEN '중립'
+             WHEN score >= -0.8 THEN '불편'
+             ELSE '최악' END,
+           tier_since = datetime('now')" [])
+        (println "[관계] vocab_relations 마이그레이션 완료 (등급 컬럼 추가)"))))
+  (db_exec db "CREATE TABLE IF NOT EXISTS relation_events (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    from_id    INTEGER NOT NULL,
+    to_id      INTEGER NOT NULL,
+    event      TEXT NOT NULL,
+    old_tier   TEXT,
+    new_tier   TEXT,
+    score      REAL,
+    created_at TEXT
+  )" [])
+  (db_exec db "CREATE INDEX IF NOT EXISTS idx_re_from ON relation_events(from_id)" []))
+
+;; ── 등급 수치 (비교용) ──────────────────────────────
+
+(defn tier-rank [t]
+  (cond
+    (= t "최악") 0
+    (= t "불편") 1
+    (= t "중립") 2
+    (= t "친구") 3
+    (= t "절친") 4
+    (= t "베프") 5
+    true 2))
+
+;; ── tier 계산 (순수 함수) ────────────────────────────
+;; score: 누적 점수 / pos-cnt: 긍정 상호작용 횟수 / streak: 연속 방향
+
+(defn relation-tier-calc [score pos-cnt neg-cnt streak]
+  (cond
+    (or (< score -0.8) (<= streak -5))        "최악"
+    (< score -0.3)                             "불편"
+    (and (>= score 2.5) (>= pos-cnt 20))      "베프"
+    (and (>= score 1.0) (>= pos-cnt 10))      "절친"
+    (and (>= score 0.3) (>= pos-cnt 3))       "친구"
+    true                                        "중립"))
+
+;; ── 성격별 관계 변화 배율 ───────────────────────────
+;; 긍정: 소통자(빠름) > 창작자 > 리더 > 탐험가 > 기본 > 통합자 > 수호자 > 연구자(느림)
+;; 부정: 창작자(극단) > 탐험가 > 소통자 > 기본 > 분석가 > 통합자 > 연구자 > 수호자(관대)
+
+(defn relation-personality-mod [personality delta]
+  (let [is-pos (>= delta 0)
+        mod    (if is-pos
+                 (cond
+                   (= personality "COMMUNICATOR") 1.5
+                   (= personality "CREATOR")      1.3
+                   (= personality "LEADER")       1.2
+                   (= personality "EXPLORER")     1.1
+                   (= personality "ANALYZER")     1.0
+                   (= personality "INTEGRATOR")   0.9
+                   (= personality "GUARDIAN")     0.8
+                   (= personality "RESEARCHER")   0.7
+                   true 1.0)
+                 (cond
+                   (= personality "CREATOR")      1.5
+                   (= personality "EXPLORER")     1.3
+                   (= personality "COMMUNICATOR") 1.2
+                   (= personality "ANALYZER")     1.0
+                   (= personality "INTEGRATOR")   0.8
+                   (= personality "RESEARCHER")   0.7
+                   (= personality "LEADER")       0.9
+                   (= personality "GUARDIAN")     0.5
+                   true 1.0))]
+    (* delta mod)))
+
+;; ── 이벤트명 결정 ───────────────────────────────────
+
+(defn relation-event-name [old-tier new-tier]
+  (cond
+    (and (= old-tier "중립") (= new-tier "친구"))          "first_friend"
+    (and (= old-tier "친구") (= new-tier "절친"))          "close_friend"
+    (and (= old-tier "절친") (= new-tier "베프"))          "best_friend"
+    (= new-tier "최악")                                      "enemy"
+    (and (= old-tier "최악") (not (= new-tier "최악")))    "reconcile"
+    (and (or (= old-tier "베프") (= old-tier "절친"))
+         (or (= new-tier "불편") (= new-tier "최악")))     "betrayal"
+    (> (tier-rank new-tier) (tier-rank old-tier))           "upgrade"
+    true                                                      "downgrade"))
+
+;; ── 관계 업데이트 (핵심 함수) ───────────────────────
+;; vocab-relation-add 대체
+;; raw-delta: vocab-score (긍/부정 합산)
+;; from-personality: 보내는 클론의 성격 → 배율 적용
+
+(defn relation-update [db from-id to-id raw-delta from-personality]
+  (let [delta  (relation-personality-mod from-personality raw-delta)
+        is-pos (>= delta 0)
+        _ins   (db_exec db
+          "INSERT INTO vocab_relations(from_id,to_id,score,pos_count,neg_count,streak,tier,tier_since)
+           VALUES(?,?,?,?,?,?,?,?)
+           ON CONFLICT(from_id,to_id) DO UPDATE SET
+             score     = score + excluded.score,
+             pos_count = pos_count + excluded.pos_count,
+             neg_count = neg_count + excluded.neg_count,
+             streak    = CASE WHEN excluded.pos_count > 0
+                             THEN (CASE WHEN streak >= 0 THEN streak+1 ELSE 1 END)
+                             ELSE (CASE WHEN streak <= 0 THEN streak-1 ELSE -1 END) END"
+          [from-id to-id delta
+           (if is-pos 1 0) (if is-pos 0 1) (if is-pos 1 -1)
+           "중립" (now_iso)])
+        row      (nth (db_query db
+                   "SELECT score, pos_count, neg_count, streak, tier
+                    FROM vocab_relations WHERE from_id=? AND to_id=?"
+                   [from-id to-id]) 0)
+        old-tier (get row "tier")
+        new-tier (relation-tier-calc
+                   (* 1.0 (get row "score"))
+                   (* 1   (get row "pos_count"))
+                   (* 1   (get row "neg_count"))
+                   (* 1   (get row "streak")))]
+    (if (= old-tier new-tier)
+      delta
+      (do
+        (db_exec db
+          "UPDATE vocab_relations SET tier=?, tier_since=? WHERE from_id=? AND to_id=?"
+          [new-tier (now_iso) from-id to-id])
+        (let [evt (relation-event-name old-tier new-tier)]
+          (db_insert db "relation_events" {
+            "from_id"    from-id
+            "to_id"      to-id
+            "event"      evt
+            "old_tier"   old-tier
+            "new_tier"   new-tier
+            "score"      (* 1.0 (get row "score"))
+            "created_at" (now_iso)})
+          (println (str "[관계🔔] " from-id "→" to-id
+                        " " old-tier " → " new-tier " [" evt "]")))
+        delta))))
+
+;; ── tier → 메시지 행동 가중치 ───────────────────────
+;; msg_mod: 메시지 발송 확률 배율
+;; pos_bias: 긍정어 선택 가중치 추가
+;; neg_bias: 부정어 선택 가중치 추가
+
+(defn relation-effect [tier]
+  (cond
+    (= tier "베프") {"msg_mod" 1.5  "pos_bias" 0.35 "neg_bias" -0.4}
+    (= tier "절친") {"msg_mod" 1.25 "pos_bias" 0.2  "neg_bias" -0.2}
+    (= tier "친구") {"msg_mod" 1.1  "pos_bias" 0.1  "neg_bias"  0.0}
+    (= tier "중립") {"msg_mod" 1.0  "pos_bias" 0.0  "neg_bias"  0.0}
+    (= tier "불편") {"msg_mod" 0.7  "pos_bias" -0.1 "neg_bias"  0.25}
+    (= tier "최악") {"msg_mod" 0.3  "pos_bias" -0.3 "neg_bias"  0.5}
+    true            {"msg_mod" 1.0  "pos_bias" 0.0  "neg_bias"  0.0}))
+
+;; ── 현재 관계 등급 조회 ─────────────────────────────
+
+(defn relation-get-tier [db from-id to-id]
+  (let [rows (db_query db
+          "SELECT tier FROM vocab_relations WHERE from_id=? AND to_id=?"
+          [from-id to-id])]
+    (if (> (length rows) 0) (get (nth rows 0) "tier") "중립")))
+
+;; ── 통계 함수들 ─────────────────────────────────────
+
+(defn relation-tier-dist [db]
+  (db_query db
+    "SELECT tier, COUNT(*) as cnt
+     FROM vocab_relations
+     GROUP BY tier ORDER BY cnt DESC" []))
+
+(defn relation-top [db n]
+  (db_query db
+    "SELECT a.name as fn, b.name as tn, vr.tier,
+            ROUND(vr.score,2) as score,
+            vr.pos_count, vr.neg_count, vr.streak
+     FROM vocab_relations vr
+     JOIN clones a ON a.id=vr.from_id
+     JOIN clones b ON b.id=vr.to_id
+     ORDER BY vr.score DESC LIMIT ?" [n]))
+
+(defn relation-bottom [db n]
+  (db_query db
+    "SELECT a.name as fn, b.name as tn, vr.tier,
+            ROUND(vr.score,2) as score,
+            vr.pos_count, vr.neg_count, vr.streak
+     FROM vocab_relations vr
+     JOIN clones a ON a.id=vr.from_id
+     JOIN clones b ON b.id=vr.to_id
+     ORDER BY vr.score ASC LIMIT ?" [n]))
+
+(defn relation-events-recent [db n]
+  (db_query db
+    "SELECT a.name as fn, b.name as tn,
+            re.event, re.old_tier, re.new_tier,
+            ROUND(re.score,2) as score, re.created_at
+     FROM relation_events re
+     JOIN clones a ON a.id=re.from_id
+     JOIN clones b ON b.id=re.to_id
+     ORDER BY re.id DESC LIMIT ?" [n]))
+
+(defn relation-mutual-best [db]
+  ;; 양방향 베프/절친 쌍
+  (db_query db
+    "SELECT a.name as fn, b.name as tn,
+            v1.tier as ft, v2.tier as tt,
+            ROUND((v1.score + v2.score) / 2.0, 2) as avg_score
+     FROM vocab_relations v1
+     JOIN vocab_relations v2 ON v1.from_id=v2.to_id AND v1.to_id=v2.from_id
+     JOIN clones a ON a.id=v1.from_id
+     JOIN clones b ON b.id=v1.to_id
+     WHERE v1.from_id < v1.to_id
+       AND (v1.tier IN ('베프','절친') OR v2.tier IN ('베프','절친'))
+     ORDER BY avg_score DESC LIMIT 10" []))

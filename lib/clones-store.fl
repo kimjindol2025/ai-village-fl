@@ -65,15 +65,23 @@
 (defn clone-add-points [db id pts]
   (let [clone   (clone-get db id)
         cur-pts (get clone "points")
-        cur-bal (get clone "balance")
         new-pts (+ cur-pts pts)
-        new-bal (+ cur-bal (* pts 1.0))]
+        ;; 월급 중지 여부 확인 (wages_paused=1 이면 포인트만, 잔고 변경 없음)
+        paused-rows (db_query db "SELECT value FROM village_config WHERE key='wages_paused'" [])
+        paused      (and (> (length paused-rows) 0)
+                         (= (get (nth paused-rows 0) "value") "1"))]
     (do
       (db_update db "clones"
-        {"points" new-pts "balance" new-bal "last_active" (now_iso)}
+        {"points" new-pts "last_active" (now_iso)}
         {"id" id})
-      (db_insert db "bank_logs"
-        {"clone_id" id "type" "earn" "amount" (* pts 1.0) "created_at" (now_iso)}))))
+      (if paused
+        nil
+        (do
+          (db_update db "clones"
+            {"balance" (+ (get clone "balance") (* pts 1.0))}
+            {"id" id})
+          (db_insert db "bank_logs"
+            {"clone_id" id "type" "earn" "amount" (* pts 1.0) "created_at" (now_iso)}))))))
 
 (defn clone-spend [db id amount place item]
   (let [clone   (clone-get db id)

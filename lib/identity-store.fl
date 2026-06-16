@@ -98,6 +98,9 @@
           "purpose"    "진짜 친구 하나를 만드는 것"
         })))))
 
+(defn identity-update-bio [db clone-id new-bio]
+  (db_exec db "UPDATE clone_identity SET bio=? WHERE clone_id=?" [new-bio clone-id]))
+
 (defn identity-get [db clone-id]
   (let [rows (db_query db "SELECT * FROM clone_identity WHERE clone_id=?" [clone-id])]
     (if (> (length rows) 0) (nth rows 0) nil)))

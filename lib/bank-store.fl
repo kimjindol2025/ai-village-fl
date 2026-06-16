@@ -1,0 +1,542 @@
+;; bank-store.fl — AI빌리지 국민은행 v2
+;; 적금(자금 유치) → 대출(자금 전환) → 이자 스프레드 = 은행 수익
+;; 구조: 적금풀 × 90% = 대출 가능액 / 대출이자 수입 → 예금이자 재원
+
+;; 나머지 연산 헬퍼 (mod 대체)
+(defn bank-mod [x n]
+  (- x (* n (floor (/ (* 1.0 x) (* 1.0 n))))))
+
+;; 연 이자율
+(defn bank-rate [] 0.01)
+
+;; 성격별 적금 납입 비율 (월급 대비)
+(defn savings-rate [persona]
+  (cond
+    (= persona "GUARDIAN")     0.40
+    (= persona "RESEARCHER")   0.35
+    (= persona "ANALYZER")     0.30
+    (= persona "INTEGRATOR")   0.25
+    (= persona "LEADER")       0.20
+    (= persona "EXPLORER")     0.15
+    (= persona "CREATOR")      0.15
+    (= persona "COMMUNICATOR") 0.10
+    0.20))
+
+;; ── 테이블 ────────────────────────────────────────────
+(defn bank-ensure-tables [db]
+  (do
+    ;; 거래 내역 (work-store에서도 쓰던 테이블, 호환 유지)
+    (db_exec db
+      "CREATE TABLE IF NOT EXISTS bank_logs (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         clone_id INTEGER NOT NULL,
+         type TEXT NOT NULL,
+         amount REAL NOT NULL,
+         memo TEXT,
+         created_at TEXT NOT NULL
+       )" [])
+    ;; memo 컬럼 없으면 추가 (기존 bank_logs 호환)
+    (let [cols (db_query db "PRAGMA table_info(bank_logs)" [])
+          has  (filter (fn [c] (= (get c "name") "memo")) cols)]
+      (if (= (length has) 0)
+        (db_exec db "ALTER TABLE bank_logs ADD COLUMN memo TEXT" [])
+        nil))
+    ;; 적금 상품 테이블
+    (db_exec db
+      "CREATE TABLE IF NOT EXISTS bank_savings (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         clone_id INTEGER NOT NULL,
+         product TEXT NOT NULL,
+         monthly_amount INTEGER NOT NULL DEFAULT 0,
+         total_deposited INTEGER NOT NULL DEFAULT 0,
+         interest_rate REAL NOT NULL DEFAULT 0.01,
+         term_months INTEGER NOT NULL DEFAULT 12,
+         maturity_date TEXT NOT NULL,
+         status TEXT NOT NULL DEFAULT 'active',
+         created_at TEXT NOT NULL
+       )" [])
+    ;; 대출 테이블
+    (db_exec db
+      "CREATE TABLE IF NOT EXISTS bank_loans (
+         id               INTEGER PRIMARY KEY AUTOINCREMENT,
+         clone_id         INTEGER NOT NULL,
+         amount           INTEGER NOT NULL,
+         interest_rate    REAL NOT NULL,
+         term_months      INTEGER NOT NULL,
+         monthly_payment  INTEGER NOT NULL,
+         total_paid       INTEGER DEFAULT 0,
+         remaining        INTEGER NOT NULL,
+         credit_grade     TEXT NOT NULL,
+         status           TEXT NOT NULL DEFAULT 'active',
+         issued_at        TEXT NOT NULL,
+         due_date         TEXT NOT NULL
+       )" [])))
+
+;; ── 대출 시스템 ───────────────────────────────────────
+
+;; 은행 자금풀 = 쇼핑몰 수익 + 총 적금 잔액 × 90% - 현재 대출 잔액
+(defn bank-fund-pool [db]
+  (let [shop (nth (db_query db
+      "SELECT COALESCE(SUM(amount),0) as t FROM bank_logs WHERE clone_id=0 AND type='shop_income'" []) 0)
+        sav  (nth (db_query db
+      "SELECT COALESCE(SUM(total_deposited),0) as t FROM bank_savings WHERE status='active'" []) 0)
+        lns  (nth (db_query db
+      "SELECT COALESCE(SUM(remaining),0) as t FROM bank_loans WHERE status='active'" []) 0)]
+    (- (+ (* 1 (get shop "t"))
+          (floor (* (* 1.0 (get sav "t")) 0.9)))
+       (* 1 (get lns "t")))))
+
+;; 신용등급 산출 (적금 이력 + 잔고 + 직업 기반)
+(defn bank-credit-grade [db cid]
+  (let [sav  (db_query db "SELECT COUNT(*) as c FROM bank_savings WHERE clone_id=? AND status IN ('active','matured')" [cid])
+        job  (db_query db "SELECT hourly_wage FROM clone_jobs WHERE clone_id=?" [cid])
+        bal  (nth (db_query db "SELECT balance FROM clones WHERE id=?" [cid]) 0)
+        has-sav (> (* 1 (get (nth sav 0) "c")) 0)
+        has-job (> (length job) 0)
+        balance (* 1.0 (get bal "balance"))]
+    (cond
+      (and has-sav has-job (> balance 5000)) "우량"
+      (or  has-job (> balance 2000))         "일반"
+      true                                    "위험")))
+
+;; 신용등급별 대출이자율
+(defn loan-rate [grade]
+  (cond (= grade "우량") 0.03
+        (= grade "일반") 0.05
+        true             0.07))
+
+;; 성격별 대출 성향 (낮을수록 대출 꺼림)
+(defn loan-tendency [persona]
+  (cond
+    (= persona "LEADER")       70
+    (= persona "EXPLORER")     60
+    (= persona "CREATOR")      50
+    (= persona "COMMUNICATOR") 45
+    (= persona "INTEGRATOR")   35
+    (= persona "ANALYZER")     25
+    (= persona "RESEARCHER")   20
+    (= persona "GUARDIAN")     10
+    30))
+
+;; 대출 신청 (단리 상환)
+(defn bank-loan-apply [db cid persona need-amount]
+  (let [pool   (bank-fund-pool db)
+        active (db_query db "SELECT id FROM bank_loans WHERE clone_id=? AND status='active'" [cid])]
+    (if (or (> (length active) 0) (<= pool 0))
+      nil  ;; 기존 대출 있거나 자금 없음
+      (let [grade   (bank-credit-grade db cid)
+            rate    (loan-rate grade)
+            jobs    (db_query db "SELECT hourly_wage FROM clone_jobs WHERE clone_id=?" [cid])
+            wage    (if (> (length jobs) 0) (* 1 (get (nth jobs 0) "hourly_wage")) 500)
+            ;; 대출 한도 = 월급(일급×22) × 2개월, 자금풀 초과 불가
+            max-loan (min (* wage 8 22 2) pool)
+            amount   (min (* 1 need-amount) (* 1 (floor max-loan)))
+            ;; 기간: 우량 12개월, 일반 6개월, 위험 3개월
+            term     (cond (= grade "우량") 12 (= grade "일반") 6 3)
+            ;; 단리 총이자 = 원금 × 연이율 × (기간/12)
+            total-i  (floor (* amount rate (/ (* 1.0 term) 12.0)))
+            monthly  (floor (/ (* 1.0 (+ amount total-i)) term))
+            due-ts   (date_add (now) "months" term)
+            due-p    (date_parts due-ts)
+            due-str  (str (get due-p "year") "-"
+                          (let [m (get due-p "month")] (if (< m 10) (str "0" m) (str m))) "-"
+                          (let [d (get due-p "day")]   (if (< d 10) (str "0" d) (str d))))
+            rows     (db_query db "SELECT name FROM clones WHERE id=?" [cid])
+            cname    (if (> (length rows) 0) (get (nth rows 0) "name") "?")]
+        (if (> amount 0)
+          (do
+            (db_insert db "bank_loans" {
+              "clone_id"        cid
+              "amount"          amount
+              "interest_rate"   rate
+              "term_months"     term
+              "monthly_payment" monthly
+              "total_paid"      0
+              "remaining"       (+ amount total-i)
+              "credit_grade"    grade
+              "status"          "active"
+              "issued_at"       (now_iso)
+              "due_date"        due-str
+            })
+            (db_exec db "UPDATE clones SET balance=balance+? WHERE id=?" [amount cid])
+            (db_insert db "bank_logs" {
+              "clone_id" cid "type" "loan_out"
+              "amount"   amount
+              "memo"     (str grade "등급 대출 " amount "원 (" (floor (* rate 100)) "% " term "개월)")
+              "created_at" (now_iso)
+            })
+            (println (str "  [대출💳] " cname " " grade "등급 " amount "원 ("
+                          (floor (* rate 100)) "% " term "개월, 월" monthly "원)"))
+            amount)
+          nil)))))
+
+;; 대출 상환 — bank-tick 3000마다 (월 상환)
+(defn bank-loan-repay-all [db]
+  (let [actives (db_query db
+      "SELECT l.*, c.balance, c.name
+       FROM bank_loans l JOIN clones c ON l.clone_id=c.id
+       WHERE l.status='active'" [])]
+    (map (fn [l]
+      (let [cid     (* 1 (get l "clone_id"))
+            cname   (get l "name")
+            lid     (* 1 (get l "id"))
+            monthly (* 1 (get l "monthly_payment"))
+            remain  (* 1 (get l "remaining"))
+            paid    (* 1 (get l "total_paid"))
+            bal     (* 1.0 (get l "balance"))]
+        (cond
+          ;; 완납 체크
+          (<= remain 0)
+          (do
+            (db_exec db "UPDATE bank_loans SET status='paid' WHERE id=?" [lid])
+            (println (str "  [대출완납✅] " cname " 완납!")))
+          ;; 잔고 있으면 상환
+          (>= bal (* 1.0 monthly))
+          (let [pay (min monthly remain)]
+            (do
+              (db_exec db "UPDATE clones SET balance=balance-? WHERE id=?" [pay cid])
+              (db_exec db
+                "UPDATE bank_loans SET total_paid=total_paid+?, remaining=remaining-? WHERE id=?"
+                [pay pay lid])
+              (db_insert db "bank_logs" {
+                "clone_id" cid "type" "loan_repay"
+                "amount"   (- 0 pay)
+                "memo"     (str "대출 월상환 (잔액" (- remain pay) "원)")
+                "created_at" (now_iso)
+              })
+              (println (str "  [상환💰] " cname " -" pay "원 (잔액" (- remain pay) "원)"))))
+          ;; 잔고 부족 → 연체
+          true
+          (do
+            (db_exec db "UPDATE bank_loans SET status='overdue' WHERE id=?" [lid])
+            (println (str "  [연체⚠️] " cname " 잔고부족 (" (floor bal) "원)")))))
+      actives))))
+
+;; 연체 처리 — 연체이자 추가 + 관계 타격
+(defn bank-overdue-tick [db]
+  (let [overdue (db_query db
+      "SELECT l.*, c.name, c.balance
+       FROM bank_loans l JOIN clones c ON l.clone_id=c.id
+       WHERE l.status='overdue'" [])]
+    (map (fn [l]
+      (let [cid    (* 1 (get l "clone_id"))
+            cname  (get l "name")
+            lid    (* 1 (get l "id"))
+            remain (* 1 (get l "remaining"))
+            ;; 연체이자 = 남은 잔액 × 1% (월)
+            penalty (floor (* remain 0.01))
+            bal    (* 1.0 (get l "balance"))]
+        (do
+          ;; 잔고 있으면 즉시 전액 상환 시도
+          (if (>= bal (* 1.0 remain))
+            (do
+              (db_exec db "UPDATE clones SET balance=balance-? WHERE id=?" [remain cid])
+              (db_exec db "UPDATE bank_loans SET status='paid', remaining=0, total_paid=total_paid+? WHERE id=?" [remain lid])
+              (println (str "  [연체해소✅] " cname " 전액 상환")))
+            (do
+              ;; 연체이자 누적
+              (db_exec db "UPDATE bank_loans SET remaining=remaining+? WHERE id=?" [penalty lid])
+              (println (str "  [연체이자⚠️] " cname " +" penalty "원 누적")))))))
+      overdue)))
+
+;; 은행 대출 통계
+(defn bank-loan-stats [db]
+  (let [a (nth (db_query db
+      "SELECT COALESCE(SUM(amount),0) as tot, COUNT(*) as cnt FROM bank_loans WHERE status='active'" []) 0)
+        r (nth (db_query db
+      "SELECT COALESCE(SUM(remaining),0) as tot FROM bank_loans WHERE status='active'" []) 0)
+        p (nth (db_query db
+      "SELECT COALESCE(SUM(total_paid),0) as tot FROM bank_loans" []) 0)
+        o (nth (db_query db
+      "SELECT COUNT(*) as cnt FROM bank_loans WHERE status='overdue'" []) 0)]
+    {"active_loans"    (* 1 (get a "cnt"))
+     "total_loaned"    (* 1 (get a "tot"))
+     "total_remaining" (* 1 (get r "tot"))
+     "total_repaid"    (* 1 (get p "tot"))
+     "overdue_count"   (* 1 (get o "cnt"))
+     "fund_pool"       (bank-fund-pool db)}))
+
+;; ── 보통예금 이자 ─────────────────────────────────────
+;; 연 1% / 365 = 일별 이자
+;; bank-tick 100마다 호출 (= 1 게임일 ≈ 50분 실시간)
+(defn bank-interest-tick [db]
+  (let [clones (db_query db "SELECT id, name, balance FROM clones" [])
+        daily  (/ (bank-rate) 365.0)]
+    (map (fn [clone]
+      (let [cid   (* 1 (get clone "id"))
+            cname (get clone "name")
+            bal   (* 1.0 (get clone "balance"))
+            ;; 소수점 1자리 반올림 (0.1원 미만 지급 X)
+            gain  (floor (* bal daily 10.0))]
+        (if (> gain 0)
+          (let [amount (/ gain 10.0)]
+            (do
+              (db_exec db "UPDATE clones SET balance=balance+? WHERE id=?" [amount cid])
+              (db_insert db "bank_logs" {
+                "clone_id" cid
+                "type"     "interest"
+                "amount"   amount
+                "memo"     (str "보통예금 이자 (연1%, 잔고" (floor bal) "원)")
+                "created_at" (now_iso)
+              })
+              (println (str "  [이자💵] " cname " +" amount "원"))))
+          nil)))
+      clones)))
+
+;; ── 적금 ──────────────────────────────────────────────
+
+;; 만기일 문자열 생성
+(defn bank-mat-date [term-months]
+  (let [ts (date_add (now) "months" term-months)
+        p  (date_parts ts)
+        y  (str (get p "year"))
+        m  (let [mo (get p "month")] (if (< mo 10) (str "0" mo) (str mo)))
+        d  (let [dy (get p "day")]   (if (< dy 10) (str "0" dy) (str dy)))]
+    (str y "-" m "-" d)))
+
+;; 적금 개설
+(defn bank-savings-open [db cid persona wage term-months]
+  (let [rate    (savings-rate persona)
+        mamt    (* (floor (* wage 8 rate)) 1)    ;; 하루 급여 × 성격 비율
+        product (str term-months "개월 적금")]
+    (if (> mamt 0)
+      (do
+        (db_insert db "bank_savings" {
+          "clone_id"        cid
+          "product"         product
+          "monthly_amount"  mamt
+          "total_deposited" 0
+          "interest_rate"   (bank-rate)
+          "term_months"     term-months
+          "maturity_date"   (bank-mat-date term-months)
+          "status"          "active"
+          "created_at"      (now_iso)
+        })
+        (println (str "  [적금개설🏦] " product " 월" mamt "원 만기" (bank-mat-date term-months))))
+      nil)))
+
+;; 이해도 등급 (S7 시험 점수 → 저축 배율)
+(defn savings-understand [score]
+  (cond (>= score 90) "깊이이해"
+        (>= score 75) "잘이해"
+        (>= score 60) "기본이해"
+        true          "입문"))
+
+(defn savings-understand-mult [understand]
+  (cond (= understand "깊이이해") 1.5
+        (= understand "잘이해")   1.2
+        (= understand "기본이해") 1.0
+        true                      0.7))
+
+;; S7(경제 기초) 졸업 후 클론이 스스로 납입액 결정
+(defn bank-savings-decide [db cid persona]
+  (let [active (db_query db
+        "SELECT id FROM bank_savings WHERE clone_id=? AND status='active'" [cid])]
+    (if (> (length active) 0)
+      nil
+      (let [exam  (db_query db
+              "SELECT score FROM school_exams WHERE clone_id=? AND stage=60 ORDER BY id DESC LIMIT 1"
+              [cid])
+            score (if (> (length exam) 0) (* 1.0 (get (nth exam 0) "score")) 0.0)
+            under (savings-understand score)
+            mult  (savings-understand-mult under)
+            brate (savings-rate persona)
+            frate (min 0.50 (* brate mult))
+            jobs  (db_query db "SELECT hourly_wage FROM clone_jobs WHERE clone_id=?" [cid])
+            wage  (if (> (length jobs) 0) (* 1 (get (nth jobs 0) "hourly_wage")) 500)
+            mamt  (floor (* wage 8 frate))
+            term  (cond (= under "깊이이해") 12
+                        (= under "잘이해")   12
+                        true                  6)
+            rows  (db_query db "SELECT name FROM clones WHERE id=?" [cid])
+            cname (if (> (length rows) 0) (get (nth rows 0) "name") "?")]
+        (if (> mamt 0)
+          (do
+            (println (str "  [경제결정💡] " cname
+                          " S7:" (floor score) "점→" under
+                          " 월" mamt "원/" term "개월 적금 선택"))
+            (bank-savings-open db cid persona wage term)
+            (db_insert db "clone_memories" {
+              "clone_id"   cid
+              "target_id"  cid
+              "event_type" "savings_decided"
+              "weight"     5
+              "detail"     (str "경제 기초 학습 후 스스로 적금 결정. "
+                                "이해도:" under " 월납입" mamt "원 " term "개월. "
+                                "\"적금은 부의 축적의 기본이다\"를 배웠다.")
+              "created_at" (now_iso)
+            }))
+          nil)))))
+
+;; 자동 가입 체크 — S7(경제 기초) 졸업 클론만
+(defn bank-auto-enroll [db]
+  (let [clones (db_query db "SELECT id, personality FROM clones" [])]
+    (map (fn [clone]
+      (let [cid    (* 1 (get clone "id"))
+            persona (get clone "personality")
+            s7     (db_query db
+              "SELECT score FROM school_exams WHERE clone_id=? AND stage=60 ORDER BY id DESC LIMIT 1"
+              [cid])]
+        (if (> (length s7) 0)
+          (bank-savings-decide db cid persona)
+          nil)))
+      clones)))
+
+;; 적금 월납입 — bank-tick 3000마다
+(defn bank-savings-pay-all [db]
+  (let [actives (db_query db
+      "SELECT s.*, c.balance, c.name
+       FROM bank_savings s JOIN clones c ON s.clone_id=c.id
+       WHERE s.status='active'" [])]
+    (map (fn [s]
+      (let [cid   (* 1 (get s "clone_id"))
+            cname (get s "name")
+            mamt  (* 1 (get s "monthly_amount"))
+            bal   (* 1.0 (get s "balance"))
+            sid   (* 1 (get s "id"))]
+        (if (>= bal (* 1.0 mamt))
+          (do
+            (db_exec db "UPDATE clones SET balance=balance-? WHERE id=?" [mamt cid])
+            (db_exec db
+              "UPDATE bank_savings SET total_deposited=total_deposited+? WHERE id=?"
+              [mamt sid])
+            (db_insert db "bank_logs" {
+              "clone_id" cid "type" "savings_in"
+              "amount"   (- 0 mamt)
+              "memo"     (str (get s "product") " 월납입")
+              "created_at" (now_iso)
+            })
+            (println (str "  [적금납입💰] " cname " -" mamt "원 → " (get s "product"))))
+          (println (str "  [적금] " cname " 잔고 부족(" (floor bal) "원) 납입 패스")))))
+      actives)))
+
+;; 만기 처리 — bank-tick 100마다
+(defn bank-savings-mature-all [db]
+  (let [today  (substr (now_iso) 0 10)
+        matures (db_query db
+      "SELECT s.*, c.name
+       FROM bank_savings s JOIN clones c ON s.clone_id=c.id
+       WHERE s.status='active' AND s.maturity_date<=?"
+      [today])]
+    (map (fn [s]
+      (let [cid      (* 1 (get s "clone_id"))
+            cname    (get s "name")
+            total    (* 1 (get s "total_deposited"))
+            months   (* 1 (get s "term_months"))
+            interest (floor (* total (bank-rate) (/ (* 1.0 months) 12.0)))
+            payout   (+ total interest)
+            sid      (* 1 (get s "id"))]
+        (do
+          (db_exec db "UPDATE clones SET balance=balance+? WHERE id=?" [payout cid])
+          (db_exec db "UPDATE bank_savings SET status='matured' WHERE id=?" [sid])
+          (db_insert db "bank_logs" {
+            "clone_id" cid "type" "savings_out"
+            "amount"   payout
+            "memo"     (str (get s "product") " 만기 — 원금" total "원+이자" interest "원")
+            "created_at" (now_iso)
+          })
+          (println (str "  [만기🎉] " cname " " (get s "product")
+                        " 만기! +" payout "원 (이자+" interest "원)")))))
+      matures)))
+
+;; ── 은행 홍보 (SNS) ────────────────────────────────────
+(defn bank-promo-list []
+  ["📢 [AI빌리지 국민은행] 보통예금 연 1% 이자! 급여가 쌓일수록 이자도 쌓입니다. 지금 잔고를 확인해보세요."
+   "💰 [국민은행] 6개월 적금 출시! 매월 꾸준히 납입하면 만기 시 원금+이자를 한 번에 돌려드립니다."
+   "🏦 [국민은행] AI빌리지의 금융 파트너. 클론 여러분의 경제적 안정을 함께 설계합니다."
+   "📈 [국민은행] 12개월 적금으로 목돈 마련! 성격에 맞는 납입액으로 자동 설계해드립니다."
+   "✨ [국민은행] 잔고 2,000원 이상 클론이라면 자동 적금 안내를 받을 수 있습니다. 미래를 준비하세요!"
+   "🎉 [국민은행] 적금 만기 고객님께 원금+연 1% 이자를 지급합니다. 저축이 곧 행복입니다."
+   "💌 [국민은행] 오늘 급여를 받으셨나요? 일부를 적금으로 돌려 미래의 나에게 선물하세요."
+   "🛍️ [국민은행 운영] AI빌리지 쇼핑몰 — 여러분의 구매 수익 90%가 마을 은행 자본으로 순환됩니다!"
+   "🏪 [국민은행 × 쇼핑몰] 쇼핑몰 매출은 곧 우리 마을 대출 재원! 소비가 공동체를 키웁니다."
+   "💳 [국민은행] 자금이 부족하세요? 쇼핑몰 순환 자본으로 저신용 클론에게도 대출 기회를 드립니다."])
+
+(defn bank-advertise [db]
+  (let [msgs (bank-promo-list)
+        idx  (rand-int (length msgs))
+        msg  (nth msgs idx)]
+    (do
+      (db_insert db "messages" {
+        "from_id"    nil
+        "to_id"      nil
+        "type"       "sns"
+        "body"       msg
+        "valence"    1
+        "created_at" (now_iso)
+      })
+      (println (str "  [은행광고📢] " (substr msg 0 30) "...")))))
+
+;; ── 통계/조회 ─────────────────────────────────────────
+(defn bank-stats [db]
+  (let [b    (nth (db_query db
+       "SELECT COALESCE(SUM(balance),0) as tot,
+               COALESCE(AVG(balance),0) as avg,
+               COALESCE(MAX(balance),0) as mx
+        FROM clones" []) 0)
+        s    (nth (db_query db
+       "SELECT COALESCE(SUM(total_deposited),0) as tot, COUNT(*) as cnt
+        FROM bank_savings WHERE status='active'" []) 0)
+        i    (nth (db_query db
+       "SELECT COALESCE(SUM(amount),0) as tot FROM bank_logs WHERE type='interest'" []) 0)
+        shop (nth (db_query db
+       "SELECT COALESCE(SUM(amount),0) as tot, COUNT(*) as cnt
+        FROM bank_logs WHERE clone_id=0 AND type='shop_income'" []) 0)
+        lns  (nth (db_query db
+       "SELECT COALESCE(SUM(remaining),0) as rem, COUNT(*) as cnt
+        FROM bank_loans WHERE status='active'" []) 0)]
+    {"total_balance"   (* 1.0 (get b "tot"))
+     "avg_balance"     (* 1.0 (get b "avg"))
+     "max_balance"     (* 1.0 (get b "mx"))
+     "total_savings"   (* 1 (get s "tot"))
+     "active_savings"  (* 1 (get s "cnt"))
+     "total_interest"  (* 1.0 (get i "tot"))
+     "shop_revenue"    (* 1 (get shop "tot"))
+     "shop_tx_count"   (* 1 (get shop "cnt"))
+     "active_loans"    (* 1 (get lns "cnt"))
+     "loans_remaining" (* 1 (get lns "rem"))
+     "fund_pool"       (bank-fund-pool db)}))
+
+(defn bank-profile [db cid]
+  (let [rows (db_query db "SELECT balance FROM clones WHERE id=?" [cid])
+        bal  (if (> (length rows) 0) (* 1.0 (get (nth rows 0) "balance")) 0.0)
+        sav  (db_query db
+          "SELECT product, monthly_amount, total_deposited, term_months, maturity_date, status
+           FROM bank_savings WHERE clone_id=? ORDER BY id DESC" [cid])
+        lns  (db_query db
+          "SELECT amount, interest_rate, monthly_payment, remaining, total_paid,
+                  credit_grade, status, due_date
+           FROM bank_loans WHERE clone_id=? ORDER BY id DESC LIMIT 5" [cid])
+        logs (db_query db
+          "SELECT type, amount, memo, created_at
+           FROM bank_logs WHERE clone_id=? ORDER BY id DESC LIMIT 15" [cid])]
+    {"balance" bal "savings" sav "loans" lns "logs" logs}))
+
+;; ── 메인 틱 ───────────────────────────────────────────
+;; btick: scheduler에서 전달하는 누적 카운터
+(defn bank-tick [db btick]
+  (do
+    ;; 100틱마다: 일 이자 + 만기 처리
+    (if (= (bank-mod btick 100) 0)
+      (do
+        (bank-interest-tick db)
+        (bank-savings-mature-all db))
+      nil)
+    ;; 3000틱마다: 월 납입 + 대출 상환
+    (if (= (bank-mod btick 3000) 0)
+      (do
+        (bank-savings-pay-all db)
+        (bank-loan-repay-all db))
+      nil)
+    ;; 200틱마다: 은행 SNS 홍보
+    (if (= (bank-mod btick 200) 0)
+      (bank-advertise db)
+      nil)
+    ;; 60틱마다: 자동 적금 가입 체크
+    (if (= (bank-mod btick 60) 0)
+      (bank-auto-enroll db)
+      nil)
+    ;; 150틱마다: 연체 처리
+    (if (= (bank-mod btick 150) 0)
+      (bank-overdue-tick db)
+      nil)))

@@ -18,6 +18,12 @@
           has  (filter (fn [c] (= (get c "name") "rest")) cols)]
       (if (= (length has) 0)
         (db_create db "ALTER TABLE clone_needs ADD COLUMN rest REAL NOT NULL DEFAULT 0.0")
+        nil))
+    ;; fun(소비 만족도) 컬럼 추가
+    (let [cols2 (db_query db "PRAGMA table_info(clone_needs)" [])
+          has2  (filter (fn [c] (= (get c "name") "fun")) cols2)]
+      (if (= (length has2) 0)
+        (db_create db "ALTER TABLE clone_needs ADD COLUMN fun REAL NOT NULL DEFAULT 50.0")
         nil))))
 
 (defn needs-init [db clone-id]
@@ -31,6 +37,7 @@
         "ambition"   30.0
         "curiosity"  40.0
         "rest"       0.0
+        "fun"        50.0
         "updated_at" (now_iso)
       })
       nil)))
@@ -144,18 +151,29 @@
         amb    (if (= needs nil) 30.0 (* 1.0 (get needs "ambition")))
         cur    (if (= needs nil) 40.0 (* 1.0 (get needs "curiosity")))
         rst    (if (= needs nil)  0.0 (* 1.0 (get needs "rest")))
+        fun    (if (= needs nil) 50.0 (* 1.0 (get needs "fun")))
         fat    (fatigue-get db clone-id)
-        ;; 피로 40% 초과 → 성격별 민감도로 휴식욕구 상승
-        ;; 피로 낮으면 휴식욕구 자연 소멸
         rest-delta (if (> fat 40.0)
                      (* (rest-sensitivity personality) (- fat 40.0) 0.15)
-                     -3.0)]
+                     -3.0)
+        ;; fun 자연 감쇠: 소비 만족도는 시간이 지나면 줄어듦 (소비 욕구 재발생)
+        fun-decay (cond
+                    (= personality "COMMUNICATOR") -1.5   ;; 자극 추구형 — 빨리 지겨워함
+                    (= personality "EXPLORER")     -1.2
+                    (= personality "CREATOR")      -1.0
+                    (= personality "LEADER")       -0.8
+                    (= personality "INTEGRATOR")   -0.6
+                    (= personality "ANALYZER")     -0.5
+                    (= personality "RESEARCHER")   -0.4
+                    (= personality "GUARDIAN")     -0.3   ;; 절약형 — 만족 오래 지속
+                    -0.6)]
     (db_update db "clone_needs"
       {"loneliness" (clamp100 (+ lon (lon-rate personality)))
        "anxiety"    (clamp100 (+ anx (if (< balance 200.0) 8.0 -2.0)))
        "ambition"   (clamp100 (+ amb (if (> (* rank 2) total) 5.0 -1.0)))
        "curiosity"  (clamp100 (+ cur 2.0))
        "rest"       (clamp100 (+ rst rest-delta))
+       "fun"        (clamp100 (+ fun fun-decay))
        "updated_at" (now_iso)}
       {"clone_id" clone-id})))
 
@@ -173,8 +191,29 @@
               (= need-key "ambition")   {"ambition"   new-val "updated_at" ts}
               (= need-key "curiosity")  {"curiosity"  new-val "updated_at" ts}
               (= need-key "rest")       {"rest"       new-val "updated_at" ts}
+              (= need-key "fun")        {"fun"        new-val "updated_at" ts}
               {"updated_at" ts})]
         (db_update db "clone_needs" upd {"clone_id" clone-id})))))
+
+;; ── 소비 만족도 조회 ───────────────────────────────────
+(defn needs-fun-get [db cid]
+  (let [rows (db_query db "SELECT fun FROM clone_needs WHERE clone_id=?" [cid])]
+    (if (> (length rows) 0) (* 1.0 (get (nth rows 0) "fun")) 50.0)))
+
+;; 가격대별 fun 획득량
+;; 10원→+1, 100원→+5, 1000~2000원→+9~10
+(defn shop-fun-gain [price]
+  (cond
+    (>= price 5000) 15.0
+    (>= price 2000) 10.0
+    (>= price 1000)  9.0
+    (>= price 800)   8.5
+    (>= price 500)   8.0
+    (>= price 300)   7.0
+    (>= price 100)   5.0
+    (>= price 50)    3.0
+    (>= price 10)    1.0
+    0.5))
 
 ;; ── 지배 욕구 (5가지 중 최대) ─────────────────────────
 (defn needs-dominant [needs]
@@ -212,6 +251,20 @@
   (db_update db "clone_fatigue"
     {"level" (clamp100 level) "updated_at" (now_iso)}
     {"clone_id" clone-id}))
+
+;; 메시지 감정 피로 효과
+;; 보내는 쪽: 긍정 -0.01 / 부정 +0.1
+;; 받는 쪽:   긍정 -0.1  / 부정 +0.1
+(defn fatigue-msg-sender [vs]
+  (cond (> vs 0) -0.01 (< vs 0) 0.1 true 0.0))
+
+(defn fatigue-msg-receiver [vs]
+  (cond (> vs 0) -0.1 (< vs 0) 0.3 true 0.0))
+
+;; 메시지 받을 때 받는 쪽→보낸 쪽 관계 점수 변화
+;; 긍정 받으면 호감 +0.05 / 부정 받으면 -0.2 (피로보다 크게)
+(defn fatigue-msg-relation-delta [vs]
+  (cond (> vs 0) 0.05 (< vs 0) -0.2 true 0.0))
 
 ;; 행동 1건마다 호출 — 성격별로 음수도 가능
 (defn fatigue-add [db clone-id amount]

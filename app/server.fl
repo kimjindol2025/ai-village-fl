@@ -44,6 +44,14 @@
 (school-ensure-table DB)
 (school-seed DB)
 (school-exam-ensure-table DB)
+;; 관계 등급 시스템 초기화
+(relation-ensure-table DB)
+;; 은행 시스템 초기화
+(bank-ensure-tables DB)
+;; 자기 루프 시스템 초기화
+(self-ensure-table DB)
+;; 월급 중지 (학교 졸업 후 직장 배정 시 재개)
+(db_exec DB "INSERT OR REPLACE INTO village_config(key,value) VALUES('wages_paused','1')" [])
 
 ;; ── 클론 핸들러 ──────────────────────────────────────
 
@@ -78,14 +86,22 @@
                  ORDER BY s.id DESC LIMIT 20" [])]
     (server_json {"sns" sns "shop" shop})))
 
+;; 은행 전체 통계
+(defn handle-bank-stats [req]
+  (server_json (merge (bank-stats DB) (bank-loan-stats DB)
+    {"bank_name" "AI빌리지 국민은행"
+     "annual_rate" "1%"
+     "loan_rates"  {"우량" "3%" "일반" "5%" "위험" "7%"}
+     "products" ["보통예금 (연 1% 자동이자)" "6개월 적금 (연 1%)" "12개월 적금 (연 1%)"
+                 "신용대출 (우량 3% / 일반 5% / 위험 7%)"]})))
+
+;; 클론별 은행 프로필
 (defn handle-bank [req]
   (let [id    (server_req_param req "id")
-        clone (clone-get DB id)
-        logs  (db_query DB
-                (str "SELECT type, amount, created_at FROM bank_logs WHERE clone_id=" id " ORDER BY id DESC LIMIT 30") [])]
+        clone (clone-get DB id)]
     (if (= clone nil)
       (server_status 404 {"error" "not_found"})
-      (server_json {"balance" (get clone "balance") "points" (get clone "points") "logs" logs}))))
+      (server_json (merge {"name" (get clone "name")} (bank-profile DB (* 1 (get clone "id"))))))))
 
 ;; ── 메시지 핸들러 ────────────────────────────────────
 
@@ -187,17 +203,35 @@
             bank (db_query DB (str "SELECT type, amount, created_at
                                     FROM bank_logs WHERE clone_id=" id
                                    " ORDER BY id DESC LIMIT 15") [])]
-        (server_json {
-          "clone"      clone
-          "needs"      (if (> (length needs-rows) 0) (nth needs-rows 0) nil)
-          "fatigue"    (if (> (length fat-rows) 0) (* 1.0 (get (nth fat-rows 0) "level")) 0.0)
-          "identity"   (identity-get DB id)
-          "affinities" (memory-affinities DB id)
-          "inbox"      (msg-inbox DB id nil 12)
-          "sent"       (msg-sent DB id 12)
-          "sns"        sns
-          "bank"       bank
-        })))))
+        (let [school-stage (db_query DB
+                "SELECT sl.stage, sl.mastery_recent, sl.quiz_count, sl.graduated
+                 FROM school_log sl
+                 WHERE sl.clone_id=? AND sl.graduated=0
+                 ORDER BY sl.stage ASC LIMIT 1" [id])
+              school-done  (db_query DB
+                "SELECT COUNT(*) as c FROM school_log WHERE clone_id=? AND graduated=1" [id])
+              school-exams (db_query DB
+                "SELECT stage, score, passed, fail_reason, retry_count, taken_at
+                 FROM school_exams WHERE clone_id=? ORDER BY id DESC LIMIT 5" [id])
+              self-logs    (db_query DB
+                "SELECT tick, exam_result, fail_reason, recent_msgs,
+                        lone_delta, anxi_delta, ambi_delta, created_at
+                 FROM clone_self_log WHERE clone_id=? ORDER BY id DESC LIMIT 10" [id])]
+          (server_json {
+            "clone"      clone
+            "needs"      (if (> (length needs-rows) 0) (nth needs-rows 0) nil)
+            "fatigue"    (if (> (length fat-rows) 0) (* 1.0 (get (nth fat-rows 0) "level")) 0.0)
+            "identity"   (identity-get DB id)
+            "affinities" (memory-affinities DB id)
+            "inbox"      (msg-inbox DB id nil 12)
+            "sent"       (msg-sent DB id 12)
+            "sns"        sns
+            "bank"       bank
+            "school"     {"current" (if (> (length school-stage) 0) (nth school-stage 0) nil)
+                          "done_count" (* 1 (get (nth school-done 0) "c"))
+                          "exams" school-exams}
+            "self_log"   self-logs
+          }))))))
 
 (defn handle-inbox-activity [req]
   (server_json {
@@ -225,7 +259,21 @@
                 "recent"     (school-recent DB 20)
                 "curriculum" (school-curriculum-count DB)
                 "exams"      (school-exam-stats DB)
-                "summary"    (school-exam-summary DB)}))
+                "summary"    (school-exam-summary DB)
+                "exam_log"   (db_query DB
+                  "SELECT c.name, e.stage, e.score, e.passed,
+                          e.fail_reason, e.retry_count,
+                          e.avg_mastery, e.fatigue_level, e.loneliness,
+                          e.study_sessions, e.ambition, e.taken_at
+                   FROM school_exams e JOIN clones c ON e.clone_id=c.id
+                   ORDER BY e.id DESC LIMIT 40" [])}))
+
+(defn handle-relations [req]
+  (server_json {"tier_dist"  (relation-tier-dist DB)
+                "top"        (relation-top DB 10)
+                "bottom"     (relation-bottom DB 5)
+                "mutual"     (relation-mutual-best DB)
+                "events"     (relation-events-recent DB 30)}))
 
 (defn handle-admin-stats [req]
   (let [msg-total (get (nth (db_query DB "SELECT COUNT(*) as c FROM messages" []) 0) "c")
@@ -329,6 +377,7 @@
 (server_get  "/feed/sns"        "handle-feed-sns")
 (server_get  "/feed/email"      "handle-feed-email")
 (server_get  "/comms"           "handle-comms-summary")
+(server_get  "/bank"            "handle-bank-stats")
 (server_get  "/bank/:id"        "handle-bank")
 (server_get  "/inbox/:id"       "handle-inbox")
 (server_get  "/sent/:id"        "handle-sent")
@@ -340,6 +389,7 @@
 (server_get  "/vocab-relations" "handle-vocab-relations")
 (server_get  "/shop"           "handle-shop")
 (server_get  "/school"         "handle-school")
+(server_get  "/relations"      "handle-relations")
 (server_get  "/clone-detail/:id" "handle-clone-detail-full")
 (server_get  "/inbox-activity"  "handle-inbox-activity")
 (server_post "/tick"            "handle-tick")
@@ -358,9 +408,20 @@
 (server_get  "/admin/timescale"        "handle-admin-timescale-get")
 (server_post "/admin/timescale"        "handle-admin-timescale-set")
 
-;; 30초 자동 틱
-(defn auto-tick [] (village-tick DB))
-(set_interval "auto-tick" 30000)
+;; 틱: 완료 후 30초 대기 → 재실행 (고정 간격 아님)
+;; 흐름: auto-tick 실행 → 완료 → 30초 후 → auto-tick
+(define TICK-COOLDOWN 30000)
+
+(defn auto-tick []
+  (let [t0 (now_iso)]
+    (try
+      (village-tick DB)
+      (catch e (println (str "[tick] ⚠️ 오류: " e))))
+    (println (str "[tick] ✅ 완료 [" t0 " → " (now_iso) "] → " (/ TICK-COOLDOWN 1000) "초 후 재실행"))
+    (set_timeout "auto-tick" TICK-COOLDOWN)))
+
+;; 최초 틱: 서버 시작 5초 후
+(set_timeout "auto-tick" 5000)
 
 ;; ── 자동 인터뷰 스케줄러 ─────────────────────────────────
 ;; 5종 질문 뱅크: 상태 / 관계 / 행동 / 자기인식 / 미래(핵심)
@@ -804,6 +865,74 @@
         itv-cnt  (get (nth (db_query DB "SELECT COUNT(*) c FROM clone_memories WHERE event_type='interview'" []) 0) "c")
         msg-cnt  (get (nth (db_query DB "SELECT COUNT(*) c FROM messages" []) 0) "c")]
     (server_json {"time_scale" (config-get-scale DB) "msg_total" msg-cnt "gini" (get gini-r "gini") "dominant" top-pair "monologues" mono-cnt "interviews" itv-cnt "ts" (now_iso)})))
+
+;; ── 클론 비교 ────────────────────────────────────────
+(defn clone-profile [db id]
+  (let [clone  (clone-get db id)
+        n-rows (db_query db "SELECT * FROM clone_needs WHERE clone_id=?" [id])
+        f-rows (db_query db "SELECT level FROM clone_fatigue WHERE clone_id=?" [id])
+        idn    (identity-get db id)
+        school (nth (db_query db
+          "SELECT COALESCE(MIN(CASE WHEN sl.graduated=0 THEN sl.stage END),99) cur_stage,
+                  COUNT(CASE WHEN sl.graduated=1 THEN 1 END) grad_cnt
+           FROM school_log sl WHERE sl.clone_id=?" [id]) 0)
+        exams  (db_query db
+          "SELECT stage, score, passed, fail_reason, taken_at
+           FROM school_exams WHERE clone_id=? ORDER BY id DESC LIMIT 6" [id])
+        ;; 최근 자기루프 흐름
+        self-trend (db_query db
+          "SELECT tick, lone_delta, anxi_delta, ambi_delta, exam_result
+           FROM clone_self_log WHERE clone_id=? ORDER BY id DESC LIMIT 8" [id])
+        ;; 소통 채널 분포
+        ch-dist (db_query db
+          "SELECT channel, COUNT(*) cnt FROM messages WHERE from_id=? GROUP BY channel" [id])
+        ;; 관계 TOP 3
+        top-aff (db_query db
+          "SELECT b.name tname, b.personality tpersona, SUM(cm.weight) score
+           FROM clone_memories cm JOIN clones b ON b.id=cm.target_id
+           WHERE cm.clone_id=? AND cm.clone_id<>cm.target_id
+           GROUP BY cm.target_id ORDER BY score DESC LIMIT 3" [id])]
+    {"clone" clone
+     "needs" (if (> (length n-rows) 0) (nth n-rows 0) {})
+     "fatigue" (if (> (length f-rows) 0) (* 1.0 (get (nth f-rows 0) "level")) 0.0)
+     "identity" idn
+     "school" school
+     "exams" exams
+     "self_trend" self-trend
+     "ch_dist" ch-dist
+     "top_affinities" top-aff}))
+
+(defn handle-compare [req]
+  (let [id1 (server_req_param req "id1")
+        id2 (server_req_param req "id2")
+        a   (clone-profile DB id1)
+        b   (clone-profile DB id2)
+        ;; 분화 지표: needs 차이
+        an  (get a "needs")
+        bn  (get b "needs")
+        lone-d  (- (* 1.0 (get an "loneliness")) (* 1.0 (get bn "loneliness")))
+        anxi-d  (- (* 1.0 (get an "anxiety"))    (* 1.0 (get bn "anxiety")))
+        ambi-d  (- (* 1.0 (get an "ambition"))   (* 1.0 (get bn "ambition")))
+        ;; 공통 관계 (둘 다 연락한 클론)
+        common (db_query DB
+          "SELECT b.name tname
+           FROM clone_memories x JOIN clone_memories y ON x.target_id=y.target_id
+           JOIN clones b ON b.id=x.target_id
+           WHERE x.clone_id=? AND y.clone_id=? AND x.clone_id<>x.target_id
+           GROUP BY x.target_id" [id1 id2])]
+    (server_json {
+      "a" a
+      "b" b
+      "divergence" {
+        "lone_diff"  lone-d
+        "anxi_diff"  anxi-d
+        "ambi_diff"  ambi-d
+        "total_gap"  (+ (abs lone-d) (abs anxi-d) (abs ambi-d))
+        "common_contacts" common
+      }
+    })))
+
+(server_get "/compare/:id1/:id2" "handle-compare")
 
 (server_get "/observe/snapshot"  "handle-observe-snapshot")
 (server_get "/observe/gini"      "handle-observe-gini")

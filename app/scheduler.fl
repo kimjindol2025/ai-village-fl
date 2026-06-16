@@ -9,8 +9,11 @@
 (load "../lib/identity-store.fl")
 (load "../lib/work-store.fl")
 (load "../lib/vocab-store.fl")
+(load "../lib/relation-store.fl")
 (load "../lib/shop-store.fl")
 (load "../lib/school-store.fl")
+(load "../lib/bank-store.fl")
+(load "../lib/self-store.fl")
 
 ;; ── 학교 단어 사용 마킹 helper ─────────────────────
 (defn mark-words-used [db clone-id words]
@@ -89,9 +92,10 @@
                                   (nth others (rand-int (length others)))
                                   (let [t (find-clone-by-id clones best-id)]
                                     (if (= t nil) (nth others (rand-int (length others))) t)))
-                        tid     (get target "id")
-                        tname   (get target "name")
-                        aff     (memory-affinity db cid tid)
+                        tid      (get target "id")
+                        tname    (get target "name")
+                        tpersona (get target "personality")
+                        aff      (memory-affinity db cid tid)
                         bonus   (memory-affinity-bonus db cid tid)
                         ;; 전화 피로비용 계산 (음수면 소통자에게 전화는 에너지)
                         phone-cost (fatigue-action-cost persona "phone")
@@ -108,10 +112,12 @@
                                 vtxt  (vocab-str words)
                                 pbody (str (phone-body persona tname points) vtxt)
                                 sent  (sentiment-score pbody)
-                                vdelta (vocab-relation-add db cid tid vs)
+                                vdelta (relation-update db cid tid vs persona)
                                 _     (mark-words-used db cid words)]
                             (msg-send db cid tid "phone" nil pbody)
-                            (fatigue-add db cid phone-cost)
+                            (fatigue-add db cid (+ phone-cost (fatigue-msg-sender vs)))
+                            (fatigue-add db tid (fatigue-msg-receiver vs))
+                            (relation-update db tid cid (fatigue-msg-relation-delta vs) tpersona)
                             (memory-add db cid tid "called" (+ 3 bonus sent)
                               (str "친한 사이라 전화 (호감" aff " 감정" sent " 어휘" (floor (* vdelta 100)) ")"))
                             (println (str "  [친구전화] " cname "→" tname
@@ -123,10 +129,12 @@
                                 vtxt  (vocab-str words)
                                 ebody (str (email-body cname persona tname points balance) vtxt)
                                 sent  (sentiment-score ebody)
-                                vdelta (vocab-relation-add db cid tid vs)
+                                vdelta (relation-update db cid tid vs persona)
                                 _ (mark-words-used db cid words)]
                             (msg-send db cid tid "email" (email-subject persona) ebody)
-                            (fatigue-add db cid email-cost)
+                            (fatigue-add db cid (+ email-cost (fatigue-msg-sender vs)))
+                            (fatigue-add db tid (fatigue-msg-receiver vs))
+                            (relation-update db tid cid (fatigue-msg-relation-delta vs) tpersona)
                             (memory-add db cid tid "emailed" (+ 5 bonus sent)
                               (str "전화 대신 이메일 (호감" aff " 어휘" (floor (* vdelta 100)) ")"))
                             (println (str "  [전화회피→이메일] " cname "→" tname " 어휘" vtxt)))
@@ -136,12 +144,14 @@
                             (let [words  (vocab-pick db cid 2)
                                   vs     (vocab-score words)
                                   vtxt   (vocab-str words)
-                                  vdelta (vocab-relation-add db cid tid vs)
+                                  vdelta (relation-update db cid tid vs persona)
                                 _ (mark-words-used db cid words)]
                               (msg-send db cid tid "email"
                                 "[화해 제안]"
                                 (str cname ": 우리 사이가 불편한 것 같아. 이야기해볼 수 있을까?" vtxt))
-                              (fatigue-add db cid email-cost)
+                              (fatigue-add db cid (+ email-cost (fatigue-msg-sender vs)))
+                              (fatigue-add db tid (fatigue-msg-receiver vs))
+                              (relation-update db tid cid (fatigue-msg-relation-delta vs) tpersona)
                               (memory-add db cid tid "mediate" 8 "갈등 중재 시도")
                               (println (str "  [🤝중재] " cname "→" tname " 어휘" vtxt)))
                             (let [words  (vocab-pick db cid 2)
@@ -157,10 +167,12 @@
                                 vs     (vocab-score words)
                                 vtxt   (vocab-str words)
                                 ebody  (str (email-body cname persona tname points balance) vtxt)
-                                vdelta (vocab-relation-add db cid tid vs)
+                                vdelta (relation-update db cid tid vs persona)
                                 _ (mark-words-used db cid words)]
                             (msg-send db cid tid "email" (email-subject persona) ebody)
-                            (fatigue-add db cid email-cost)
+                            (fatigue-add db cid (+ email-cost (fatigue-msg-sender vs)))
+                            (fatigue-add db tid (fatigue-msg-receiver vs))
+                            (relation-update db tid cid (fatigue-msg-relation-delta vs) tpersona)
                             (memory-add db cid tid "emailed" (+ 5 bonus)
                               (str "연락해봄 (호감" aff " 어휘" (floor (* vdelta 100)) ")"))
                             (println (str "  [이메일] " cname "→" tname " 어휘" vtxt))))
@@ -182,7 +194,7 @@
                         {"clone_id" cid "action" action
                          "points_earned" pts "created_at" (now_iso)})
                       (msg-send db cid nil "sns" nil sbody)
-                      (fatigue-add db cid (fatigue-action-cost persona "sns"))
+                      (fatigue-add db cid (+ (fatigue-action-cost persona "sns") (fatigue-msg-sender vs)))
                       (needs-satisfy db cid "anxiety" 22.0)
                       (mark-words-used db cid words)
                       (println (str "  [불안→SNS] " cname " " action " +" pts "pt 어휘" vtxt))))
@@ -324,26 +336,76 @@
             (process-inbox db clone)
             (needs-tick db cid persona balance rank total)
             (clone-act db clone clones)
-            ;; 직장 폐쇄 — 추후 강화 예정
-            ;; (work-tick-one db clone scale)
-            (if (< (rand-int 100) 30) (shop-tick-one db clone) nil)
+            ;; 잔고 500원 미만 + 성격별 확률 → 대출 신청
+            (if (and (< balance 500.0)
+                     (< (rand-int 100) (loan-tendency persona)))
+              (bank-loan-apply db cid persona 5000)
+              nil)
+            ;; 직장 (졸업 클론만 가동)
+            (let [wp-rows (db_query db "SELECT CAST(value AS INTEGER) as v FROM village_config WHERE key='wages_paused'" [])
+                  wp (if (> (length wp-rows) 0) (* 1 (get (nth wp-rows 0) "v")) 1)
+                  is-grad (> (* 1 (get (nth (db_query db
+                    "SELECT COUNT(*) as c FROM school_exams WHERE clone_id=? AND stage=32 AND passed=1" [cid]) 0) "c")) 0)]
+              (if (and (= wp 0) is-grad)
+                (work-tick-one db clone scale)
+                nil))
+            ;; 소비 만족도(fun) 기반 쇼핑 충동
+            ;; fun=0 → 70% 구매욕, fun=50 → 35%, fun=100 → 5%
+            (let [fun-now  (needs-fun-get db cid)
+                  shop-pct (max 5 (floor (- 70.0 (* 0.7 fun-now))))]
+              (if (< (rand-int 100) shop-pct)
+                (shop-tick-one db clone)
+                nil))
             ;; 매 틱 학교: 배정 7단어 유지 + 퀴즈 + 시험 발동
             (let [cname    (get clone "name")
                   fat-lvl  (fatigue-get db cid)
                   _assign  (school-assign db cid)
                   results  (school-quiz-tick db cid persona fat-lvl)
                   grads    (filter (fn [r] (= (get r "grad") 1)) results)
-                  exam     (school-try-exam db cid persona)]
+                  exam     (school-try-exam db cid persona fat-lvl)]
               (if (> (length grads) 0)
                 (println (str "  [졸업🎓] " cname " "
                               (str-join " " (map (fn [r] (get r "word")) grads))))
                 nil)
               (if (not (= exam nil))
-                (println (str "  [시험📝] " cname
-                              " Stage" (get exam "stage")
-                              " — " (get exam "correct") "/" (get exam "total")
-                              "문 " (floor (get exam "score")) "점"))
+                (do
+                  (println (str "  [시험📝] " cname
+                                " Stage" (get exam "stage")
+                                " — " (get exam "correct") "/" (get exam "total")
+                                "문 " (floor (get exam "score")) "점"))
+                  (school-exam-result db cid (get exam "stage") exam)
+                  ;; 합격 공지 (방명록 + wages 활성화)
+                  (if (get exam "pass")
+                    (let [st   (get exam "stage")
+                          nxt  (school-stage-next st)
+                          sc   (floor (get exam "score"))
+                          msg  (if (= nxt 99)
+                                 (str "🎓 " cname " 전과정 졸업! 초등→중등→고등 모두 수료. 점수 " sc "점")
+                                 (str "📚 " cname " Stage" st " 합격(" sc "점) → Stage" nxt " 진급!"))]
+                      (do
+                        (http-json-post "https://guestbook.dclub.kr/api/write"
+                          {"author"    (str cname " (ai-village)")
+                           "author_id" (str "clone-" cid)
+                           "message"   msg})
+                        (if (= nxt 99)
+                          (do
+                            (db_exec db "INSERT OR REPLACE INTO village_config(key,value) VALUES('wages_paused','0')" [])
+                            (println (str "  [💼취업허가] " cname " 졸업 — wages 활성화")))
+                          nil)))
+                    nil))
                 nil))
             nil)))
         clones)
+      ;; 은행 틱 — bank_tick 카운터로 이자/적금/홍보 처리
+      (let [bt-rows (db_query db "SELECT CAST(value AS INTEGER) as v FROM village_config WHERE key='bank_tick'" [])
+            btick   (if (> (length bt-rows) 0) (* 1 (get (nth bt-rows 0) "v")) 0)
+            nbtick  (+ btick 1)]
+        (db_exec db "INSERT OR REPLACE INTO village_config(key,value) VALUES('bank_tick',?)" [(str nbtick)])
+        (bank-tick db nbtick)
+        ;; 5틱마다 자기 루프 — 경험이 needs를 바꿈
+        (if (= 0 (- nbtick (* (floor (/ nbtick 5)) 5)))
+          (do
+            (println "[자기루프🔄] 각 클론 자기 기억 읽는 중...")
+            (map (fn [c] (self-reflect db (get c "id") nbtick)) clones))
+          nil))
       (println "[tick] 완료"))))

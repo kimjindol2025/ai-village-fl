@@ -1,0 +1,102 @@
+;; self-store.fl — 자기 루프 (self-reflection)
+;; 5틱마다 자기 경험을 읽어 needs를 조정 → 경험이 자아를 바꿈
+
+(defn self-ensure-table [db]
+  (db_exec db "CREATE TABLE IF NOT EXISTS clone_self_log (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    clone_id     INTEGER NOT NULL,
+    tick         INTEGER NOT NULL,
+    exam_result  INTEGER DEFAULT -1,   -- 1=합격 0=불합격 -1=없음
+    fail_reason  TEXT    DEFAULT NULL,
+    recent_msgs  INTEGER DEFAULT 0,    -- 최근 5틱 소통 횟수
+    recent_shop  INTEGER DEFAULT 0,    -- 최근 5틱 쇼핑 횟수
+    lone_delta   REAL    DEFAULT 0,
+    anxi_delta   REAL    DEFAULT 0,
+    ambi_delta   REAL    DEFAULT 0,
+    created_at   TEXT    NOT NULL
+  )" [])
+  (db_exec db "CREATE INDEX IF NOT EXISTS idx_self_clone ON clone_self_log(clone_id)" []))
+
+(defn self-reflect [db clone-id tick]
+  ;; ── 최근 5틱 데이터 수집 ───────────────────────────
+  ;; 시험: 가장 최근 결과
+  (let [exam-rows (db_query db
+          "SELECT passed, fail_reason FROM school_exams
+           WHERE clone_id=? ORDER BY id DESC LIMIT 1" [clone-id])
+        exam-pass   (if (> (length exam-rows) 0)
+                      (* 1 (get (nth exam-rows 0) "passed")) -1)
+        exam-reason (if (> (length exam-rows) 0)
+                      (get (nth exam-rows 0) "fail_reason") nil)
+
+        ;; 소통: 최근 5분(≒5틱) 내 받거나 보낸 기억 수
+        msg-cnt (* 1 (get (nth (db_query db
+          "SELECT COUNT(*) as c FROM clone_memories
+           WHERE clone_id=? AND created_at >= datetime('now','-3 minutes')" [clone-id]) 0) "c"))
+
+        ;; 쇼핑
+        shop-cnt (* 1 (get (nth (db_query db
+          "SELECT COUNT(*) as c FROM shop_logs
+           WHERE clone_id=? AND created_at >= datetime('now','-3 minutes')" [clone-id]) 0) "c"))
+
+        ;; 현재 needs
+        nr (nth (db_query db
+              "SELECT loneliness, anxiety, ambition FROM clone_needs
+               WHERE clone_id=?" [clone-id]) 0)
+        lone (* 1.0 (get nr "loneliness"))
+        anxi (* 1.0 (get nr "anxiety"))
+        ambi (* 1.0 (get nr "ambition"))
+
+        ;; ── needs 조정 계산 ─────────────────────────
+        ;; 외로움: 소통 없으면 +8, 3회↑이면 -6
+        lone-d (cond
+          (= msg-cnt 0)   8.0
+          (>= msg-cnt 3) -6.0
+          -2.0)
+
+        ;; 불안: 시험 실패 +6, 합격 -4, 없으면 -1(안정)
+        anxi-d (cond
+          (= exam-pass 0)  6.0
+          (= exam-pass 1) -4.0
+          -1.0)
+
+        ;; 야망: 실패해도 낮으면 +4(분발), 합격이면 +2, 고야망 실패면 -2
+        ambi-d (cond
+          (= exam-pass 0)
+            (if (< ambi 25.0) 4.0 -2.0)
+          (= exam-pass 1) 2.0
+          0.0)
+
+        new-lone (max 0.0 (min 100.0 (+ lone lone-d)))
+        new-anxi (max 0.0 (min 100.0 (+ anxi anxi-d)))
+        new-ambi (max 0.0 (min 100.0 (+ ambi ambi-d)))]
+
+    (db_exec db
+      "UPDATE clone_needs SET loneliness=?, anxiety=?, ambition=?, updated_at=?
+       WHERE clone_id=?"
+      [new-lone new-anxi new-ambi (now_iso) clone-id])
+
+    ;; 장기 불안(70+) + 2회 연속 시험 실패 → bio에 흔적 (1회만)
+    (if (and (>= new-anxi 70.0) (= exam-pass 0))
+      (let [fail-cnt (* 1 (get (nth (db_query db
+                  "SELECT COUNT(*) as c FROM clone_self_log
+                   WHERE clone_id=? AND exam_result=0" [clone-id]) 0) "c"))
+            idn (db_query db "SELECT bio FROM clone_identity WHERE clone_id=?" [clone-id])]
+        (if (and (= fail-cnt 2) (> (length idn) 0))
+          (let [old-bio (get (nth idn 0) "bio")]
+            (identity-update-bio db clone-id
+              (str old-bio " 반복되는 실패가 자신감을 갉아먹고 있다.")))
+          nil))
+      nil)
+
+    (db_insert db "clone_self_log" {
+      "clone_id"    clone-id
+      "tick"        tick
+      "exam_result" exam-pass
+      "fail_reason" exam-reason
+      "recent_msgs" msg-cnt
+      "recent_shop" shop-cnt
+      "lone_delta"  lone-d
+      "anxi_delta"  anxi-d
+      "ambi_delta"  ambi-d
+      "created_at"  (now_iso)
+    })))
