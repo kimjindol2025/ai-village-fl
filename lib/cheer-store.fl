@@ -13,7 +13,7 @@
    "네가 힘들 때 내가 옆에 있고 싶었어."
    "포기하지 마. 아직 우리 갈 길이 있잖아."])
 
-;; 6틱 쿨다운: cheer_last_tick 메모리에 저장
+;; 3틱 쿨다운: cheer 메모리에서 마지막 전송 틱 확인
 (defn cheer-cooldown-ok [db giver-id receiver-id cur-tick]
   (let [rows (db_query db
         "SELECT detail FROM clone_memories
@@ -24,7 +24,7 @@
       (let [detail (get (nth rows 0) "detail")
             nums   (extract_numbers detail)
             last-t (if (> (length nums) 0) (* 1 (nth nums 0)) 0)]
-        (if (>= (- cur-tick last-t) 6) 1 0)))))
+        (if (>= (- cur-tick last-t) 3) 1 0)))))
 
 ;; 지친 상태 판단: 야망 < 30 OR 피로도 >= 75
 (defn clone-needs-cheer [db clone-id fat-level]
@@ -76,8 +76,11 @@
                         (str "tick:" tick " 응원메시지 전송"))
                       (memory-add db cid fid "cheered" 8
                         (str "힘들 때 응원해줬다 (tick:" tick ")"))
+                      ;; 이번 틱 피로도 패스용 shield
+                      (memory-add db cid cid "cheer_shield" 0
+                        (str "tick:" tick))
                       (println (str "  [💌응원] " fname "→" cname
-                                    " 피로-5 야망+5 외로움-10"))))
+                                    " 피로-5 야망+5 외로움-10 🛡️피로패스"))))
                   nil))))
           nil)))
     clones)))

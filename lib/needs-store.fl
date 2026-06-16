@@ -266,10 +266,19 @@
 (defn fatigue-msg-relation-delta [vs]
   (cond (> vs 0) 0.05 (< vs 0) -0.2 true 0.0))
 
-;; 행동 1건마다 호출 — 성격별로 음수도 가능
+;; 행동 1건마다 호출 — 응원 shield 틱이면 증가 스킵
 (defn fatigue-add [db clone-id amount]
-  (let [cur (fatigue-get db clone-id)]
-    (fatigue-set db clone-id (clamp100 (+ cur amount)))))
+  (let [tick-rows (db_query db "SELECT CAST(value AS INTEGER) as v FROM village_config WHERE key='bank_tick'" [])
+        tick      (if (> (length tick-rows) 0) (* 1 (get (nth tick-rows 0) "v")) 0)
+        shield    (db_query db
+                    "SELECT id FROM clone_memories
+                     WHERE clone_id=? AND target_id=? AND event_type='cheer_shield'
+                     AND detail=? ORDER BY id DESC LIMIT 1"
+                    [clone-id clone-id (str "tick:" tick)])]
+    (if (> (length shield) 0)
+      nil
+      (let [cur (fatigue-get db clone-id)]
+        (fatigue-set db clone-id (clamp100 (+ cur amount)))))))
 
 ;; 10분 내 발신 건수만 반환 (참고용)
 (defn fatigue-check [db clone-id]
