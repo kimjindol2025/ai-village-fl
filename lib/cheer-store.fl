@@ -1,0 +1,83 @@
+;; cheer-store.fl — 지친 클론에게 친한 친구가 응원 메시지 전송
+
+;; 응원 메시지 풀
+(define CHEER-MSGS
+  ["야, 너 요즘 많이 힘들지? 내가 있어. 힘내."
+   "피곤해 보여. 잠깐 쉬어도 괜찮아. 네 속도로 가."
+   "나는 항상 네 편이야. 포기하지 마."
+   "힘든 거 혼자 다 안고 있지 마. 나한테 말해."
+   "너 생각나서 연락했어. 잘 지내고 있어?"
+   "지쳐 보여도 너는 잘하고 있어. 진짜로."
+   "한 걸음씩이면 돼. 같이 가자."
+   "오늘 하루도 수고했어. 쉬어."
+   "네가 힘들 때 내가 옆에 있고 싶었어."
+   "포기하지 마. 아직 우리 갈 길이 있잖아."])
+
+;; 6틱 쿨다운: cheer_last_tick 메모리에 저장
+(defn cheer-cooldown-ok [db giver-id receiver-id cur-tick]
+  (let [rows (db_query db
+        "SELECT detail FROM clone_memories
+         WHERE clone_id=? AND target_id=? AND event_type='cheer'
+         ORDER BY id DESC LIMIT 1" [giver-id receiver-id])]
+    (if (= (length rows) 0)
+      1
+      (let [detail (get (nth rows 0) "detail")
+            nums   (extract_numbers detail)
+            last-t (if (> (length nums) 0) (* 1 (nth nums 0)) 0)]
+        (if (>= (- cur-tick last-t) 6) 1 0)))))
+
+;; 지친 상태 판단: 야망 < 30 OR 피로도 >= 75
+(defn clone-needs-cheer [db clone-id fat-level]
+  (let [needs-rows (db_query db "SELECT ambition FROM clone_needs WHERE clone_id=?" [clone-id])
+        ambi (if (> (length needs-rows) 0) (* 1.0 (get (nth needs-rows 0) "ambition")) 50.0)]
+    (or (< ambi 30.0) (>= fat-level 75.0))))
+
+;; 가장 친한 친구 찾기 (호감 1위, 최소 +10)
+(defn cheer-best-friend [db clone-id clones]
+  (let [top-rows (db_query db
+        "SELECT target_id, SUM(weight) score
+         FROM clone_memories
+         WHERE clone_id=? AND clone_id<>target_id
+         GROUP BY target_id
+         HAVING SUM(weight) >= 10
+         ORDER BY score DESC LIMIT 1" [clone-id])]
+    (if (= (length top-rows) 0)
+      nil
+      (let [fid (* 1 (get (nth top-rows 0) "target_id"))
+            found (filter (fn [c] (= (* 1 (get c "id")) fid)) clones)]
+        (if (> (length found) 0) (nth found 0) nil)))))
+
+(defn cheer-tick [db clones]
+  (let [tick-rows (db_query db "SELECT CAST(value AS INTEGER) as v FROM village_config WHERE key='bank_tick'" [])
+        tick      (if (> (length tick-rows) 0) (* 1 (get (nth tick-rows 0) "v")) 0)]
+    (map (fn [clone]
+      (let [cid    (* 1 (get clone "id"))
+            cname  (get clone "name")
+            fat    (fatigue-get db cid)]
+        (if (clone-needs-cheer db cid fat)
+          (let [friend (cheer-best-friend db cid clones)]
+            (if (= friend nil)
+              nil
+              (let [fid    (* 1 (get friend "id"))
+                    fname  (get friend "name")
+                    ok     (cheer-cooldown-ok db fid cid tick)]
+                (if (= ok 1)
+                  (let [msg-idx  (- (rand-int (length CHEER-MSGS)) 0)
+                        msg-txt  (nth CHEER-MSGS msg-idx)
+                        full-msg (str fname ": " msg-txt)]
+                    (do
+                      (msg-send db fid cid "phone" nil full-msg)
+                      (db_exec db "UPDATE clone_fatigue SET level=MAX(0,level-5) WHERE clone_id=?" [cid])
+                      (db_exec db "UPDATE clone_needs SET
+                                     ambition   = MIN(100, ambition+5),
+                                     loneliness = MAX(0, loneliness-10)
+                                   WHERE clone_id=?" [cid])
+                      (memory-add db fid cid "cheer" 3
+                        (str "tick:" tick " 응원메시지 전송"))
+                      (memory-add db cid fid "cheered" 8
+                        (str "힘들 때 응원해줬다 (tick:" tick ")"))
+                      (println (str "  [💌응원] " fname "→" cname
+                                    " 피로-5 야망+5 외로움-10"))))
+                  nil))))
+          nil)))
+    clones)))

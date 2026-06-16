@@ -15,6 +15,7 @@
 (load "../lib/bank-store.fl")
 (load "../lib/self-store.fl")
 (load "../lib/conflict-store.fl")
+(load "../lib/cheer-store.fl")
 
 ;; ── 학교 단어 사용 마킹 helper ─────────────────────
 (defn mark-words-used [db clone-id words]
@@ -420,4 +421,6 @@
       ;; 매 틱 갈등 체크 — 적대 쌍 3% 확률 폭발
       (println "[갈등체크⚡] 적대 쌍 스캔...")
       (conflict-tick db clones)
+      ;; 매 틱 응원 체크 — 지친 클론에게 친한 친구가 응원
+      (cheer-tick db clones)
       (println "[tick] 완료"))))
