@@ -1,9 +1,9 @@
 ;; server.fl — ai-village-fl HTTP API + 자동 틱
 
 (load "scheduler.fl")
-(load "/home/kim/바탕화면/kim/freelang-v11/stdlib/http-client.fl")
+(load "/home/kimjin/freelang-v11/stdlib/http-client.fl")
 
-(define DB "/home/kim/바탕화면/kim/ai-village-fl/data/village.db")
+(define DB "/home/kimjin/kim/Desktop/kim/01_Active_Projects/ai-village-fl/data/village.db")
 
 ;; 테이블 초기화
 (clones-ensure-tables DB)
@@ -54,6 +54,30 @@
 (news-ensure-table DB)
 ;; 월급 중지 (학교 졸업 후 직장 배정 시 재개)
 (db_exec DB "INSERT OR REPLACE INTO village_config(key,value) VALUES('wages_paused','1')" [])
+
+;; ── 성능 인덱스 (없으면 자동 생성) ──────────────────────
+;; clone_memories: event_type + created_at 검색 (monologue-tick 가속)
+(db_create DB "CREATE INDEX IF NOT EXISTS idx_mem_cid_type ON clone_memories(clone_id, event_type, created_at)")
+;; clone_memories: 호감도 집계용 covering index (network SUM(weight) 가속)
+(db_create DB "CREATE INDEX IF NOT EXISTS idx_mem_aff ON clone_memories(clone_id, target_id, weight)")
+;; clone_memories: 최근 기억 조회 (memory-recent ORDER BY id DESC 가속)
+(db_create DB "CREATE INDEX IF NOT EXISTS idx_mem_clone_id ON clone_memories(clone_id, id DESC)")
+;; messages: 미읽음 inbox 검색 (process-inbox 가속)
+(db_create DB "CREATE INDEX IF NOT EXISTS idx_msg_to_unread ON messages(to_id, read_flag, id)")
+;; messages: 수신함 최신순 (inbox LIMIT 12 가속)
+(db_create DB "CREATE INDEX IF NOT EXISTS idx_msg_to_id ON messages(to_id, id DESC)")
+;; messages: 발신함 최신순 (sent LIMIT 12 가속)
+(db_create DB "CREATE INDEX IF NOT EXISTS idx_msg_from_id ON messages(from_id, id DESC)")
+;; bank_logs: 클론별 거래 내역 (풀스캔 → 인덱스 가속)
+(db_create DB "CREATE INDEX IF NOT EXISTS idx_bank_clone ON bank_logs(clone_id, id DESC)")
+;; sns_logs: 클론별 SNS 내역
+(db_create DB "CREATE INDEX IF NOT EXISTS idx_sns_clone ON sns_logs(clone_id, id DESC)")
+;; clone_self_log: 최근 자기진단 조회
+(db_create DB "CREATE INDEX IF NOT EXISTS idx_self_clone_id ON clone_self_log(clone_id, id DESC)")
+;; messages: inbox-summary GROUP BY covering index (1900ms → 33ms)
+(db_create DB "CREATE INDEX IF NOT EXISTS idx_msg_to_summary ON messages(to_id, read_flag, replied)")
+;; messages: channel 집계 covering index (588ms → 17ms)
+(db_create DB "CREATE INDEX IF NOT EXISTS idx_msg_channel ON messages(channel)")
 
 ;; ── 클론 핸들러 ──────────────────────────────────────
 
@@ -153,9 +177,9 @@
 (defn avg-list [nums]
   (if (= (length nums) 0) 0 (/ (apply + nums) (length nums))))
 
-;; ── /network — 사회 구조 거울 (저장 아님, 매 호출 계산) ──
-;; 집계는 전부 SQL에 위임 (FL은 sort/reduce 빈약). self-edge는 clone_id<>target_id로 제외.
-(defn handle-network [req]
+;; ── /network — 사회 구조 거울 (60초 캐시) ──────────────
+;; clone_memories 522k 행 집계: 캐시 없으면 27초 → 캐시로 즉시 응답
+(defn network-compute []
   (let [hubs (db_query DB "SELECT c.name name, c.personality persona, COUNT(m.id) recv FROM clones c LEFT JOIN messages m ON m.to_id = c.id GROUP BY c.id ORDER BY recv DESC" [])
         ineq (db_query DB "WITH r AS (SELECT COUNT(m.id) recv FROM clones c LEFT JOIN messages m ON m.to_id = c.id GROUP BY c.id), o AS (SELECT recv, ROW_NUMBER() OVER (ORDER BY recv) rn FROM r) SELECT ROUND((SELECT SUM(recv) FROM (SELECT recv FROM r ORDER BY recv DESC LIMIT 3)) * 100.0 / SUM(recv), 1) top3_pct, ROUND(2.0 * SUM(rn * recv) / ((SELECT COUNT(*) FROM o) * SUM(recv)) - ((SELECT COUNT(*) FROM o) + 1.0) / (SELECT COUNT(*) FROM o), 3) gini, SUM(recv) total FROM o" [])
         isolated (db_query DB "SELECT c.name name, COUNT(m.id) recv FROM clones c LEFT JOIN messages m ON m.to_id = c.id GROUP BY c.id HAVING COUNT(m.id) * 1.0 < 0.3 * ((SELECT COUNT(*) FROM messages WHERE to_id IS NOT NULL) * 1.0 / (SELECT COUNT(*) FROM clones)) ORDER BY recv ASC" [])
@@ -164,16 +188,37 @@
         same (db_query DB (str div-prof " SELECT a.persona persona, a.id aid, b.id bid, a.phone ap, a.email ae, a.sns asns, a.concen ac, b.phone bp, b.email be, b.sns bsns, b.concen bc FROM prof a JOIN prof b ON a.persona = b.persona AND a.id < b.id") [])
         diff (db_query DB (str div-prof " SELECT a.phone ap, a.email ae, a.sns asns, a.concen ac, b.phone bp, b.email be, b.sns bsns, b.concen bc FROM prof a JOIN prof b ON a.persona <> b.persona AND a.id < b.id") [])
         sa   (avg-list (map (fn [r] (vec-ch-dist r)) same))
-        da   (avg-list (map (fn [r] (vec-ch-dist r)) diff))]
-    (server_json {"hubs" hubs
-                  "inequality" (if (> (length ineq) 0) (nth ineq 0) {})
-                  "isolated" isolated
-                  "top_pairs" tops
-                  "negative_pairs" negs
-                  "divergence" {"same_avg" sa
-                                "diff_avg" da
-                                "cohesion_ratio" (if (> sa 0) (/ da sa) 0)
-                                "same_pairs" (map (fn [r] {"persona" (get r "persona") "a" (get r "aid") "b" (get r "bid") "dist" (vec-ch-dist r)}) same)}})))
+        da   (avg-list (map (fn [r] (vec-ch-dist r)) diff))
+        result {"hubs" hubs
+                "inequality" (if (> (length ineq) 0) (nth ineq 0) {})
+                "isolated" isolated
+                "top_pairs" tops
+                "negative_pairs" negs
+                "divergence" {"same_avg" sa
+                              "diff_avg" da
+                              "cohesion_ratio" (if (> sa 0) (/ da sa) 0)
+                              "same_pairs" (map (fn [r] {"persona" (get r "persona") "a" (get r "aid") "b" (get r "bid") "dist" (vec-ch-dist r)}) same)}}]
+    ;; village_config에 JSON 캐시 저장
+    (do
+      (db_exec DB "INSERT OR REPLACE INTO village_config(key,value) VALUES('cache_network',?)"
+        [(json-stringify result)])
+      (db_exec DB "INSERT OR REPLACE INTO village_config(key,value) VALUES('cache_network_ts',?)"
+        [(str (now_ms))])
+      result)))
+
+(defn network-cached []
+  (let [ts-rows (db_query DB "SELECT CAST(value AS INTEGER) as v FROM village_config WHERE key='cache_network_ts'" [])
+        cache-rows (db_query DB "SELECT value FROM village_config WHERE key='cache_network'" [])]
+    (if (or (= (length ts-rows) 0) (= (length cache-rows) 0))
+      (network-compute)
+      (let [ts (* 1 (get (nth ts-rows 0) "v"))
+            age (- (now_ms) ts)]
+        (if (> age 60000)
+          (network-compute)
+          (json-parse (get (nth cache-rows 0) "value")))))))
+
+(defn handle-network [req]
+  (server_json (network-cached)))
 
 (defn handle-memories [req]
   (let [id (server_req_param req "id")]
@@ -197,65 +242,328 @@
         clone (clone-get DB id)]
     (if (= clone nil)
       (server_status 404 {"error" "not_found"})
-      (let [needs-rows (db_query DB "SELECT * FROM clone_needs WHERE clone_id=?" [id])
-            fat-rows   (db_query DB "SELECT level FROM clone_fatigue WHERE clone_id=?" [id])
-            sns  (db_query DB (str "SELECT action, points_earned, created_at
-                                    FROM sns_logs WHERE clone_id=" id
-                                   " ORDER BY id DESC LIMIT 20") [])
-            bank (db_query DB (str "SELECT type, amount, created_at
-                                    FROM bank_logs WHERE clone_id=" id
-                                   " ORDER BY id DESC LIMIT 15") [])]
-        (let [school-stage (db_query DB
-                "SELECT sl.stage, sl.mastery_recent, sl.quiz_count, sl.graduated
-                 FROM school_log sl
-                 WHERE sl.clone_id=? AND sl.graduated=0
-                 ORDER BY sl.stage ASC LIMIT 1" [id])
-              school-done  (db_query DB
-                "SELECT COUNT(*) as c FROM school_log WHERE clone_id=? AND graduated=1" [id])
-              school-exams (db_query DB
-                "SELECT stage, score, passed, fail_reason, retry_count, taken_at
-                 FROM school_exams WHERE clone_id=? ORDER BY id DESC LIMIT 5" [id])
-              self-logs    (db_query DB
-                "SELECT tick, exam_result, fail_reason, recent_msgs,
-                        lone_delta, anxi_delta, ambi_delta, created_at
-                 FROM clone_self_log WHERE clone_id=? ORDER BY id DESC LIMIT 10" [id])]
-          (server_json {
-            "clone"      clone
-            "needs"      (if (> (length needs-rows) 0) (nth needs-rows 0) nil)
-            "fatigue"    (if (> (length fat-rows) 0) (* 1.0 (get (nth fat-rows 0) "level")) 0.0)
-            "identity"   (identity-get DB id)
-            "affinities" (memory-affinities DB id)
-            "inbox"      (msg-inbox DB id nil 12)
-            "sent"       (msg-sent DB id 12)
-            "sns"        sns
-            "bank"       bank
-            "school"     {"current" (if (> (length school-stage) 0) (nth school-stage 0) nil)
-                          "done_count" (* 1 (get (nth school-done 0) "c"))
-                          "exams" school-exams}
-            "self_log"   self-logs
-          }))))))
-
+      ;; 단일 패스: 모든 쿼리 순차 실행 (인덱스 최적화 후 총 ~50ms)
+      (let [needs-rows   (db_query DB "SELECT * FROM clone_needs WHERE clone_id=?" [id])
+            fat-rows     (db_query DB "SELECT level FROM clone_fatigue WHERE clone_id=?" [id])
+            identity-row (identity-get DB id)
+            affinities   (memory-affinities DB id)
+            inbox        (db_query DB
+                           (str "SELECT m.id, m.from_id, c.name as from_name,
+                                        m.channel, m.body, m.read_flag, m.replied, m.created_at
+                                 FROM messages m JOIN clones c ON m.from_id=c.id
+                                 WHERE m.to_id=" id " ORDER BY m.id DESC LIMIT 12") [])
+            sent         (db_query DB
+                           (str "SELECT m.id, m.to_id, c.name as to_name,
+                                        m.channel, m.body, m.created_at
+                                 FROM messages m LEFT JOIN clones c ON m.to_id=c.id
+                                 WHERE m.from_id=" id " ORDER BY m.id DESC LIMIT 12") [])
+            sns          (db_query DB
+                           (str "SELECT action, points_earned, created_at
+                                 FROM sns_logs WHERE clone_id=" id
+                                " ORDER BY id DESC LIMIT 20") [])
+            bank         (db_query DB
+                           (str "SELECT type, amount, created_at
+                                 FROM bank_logs WHERE clone_id=" id
+                                " ORDER BY id DESC LIMIT 15") [])
+            ;; school: 현재 단계 + 졸업 수 + 시험 기록 통합
+            school-rows  (db_query DB
+                           "SELECT sl.stage, sl.mastery_recent, sl.quiz_count, sl.graduated,
+                                   COUNT(*) OVER () as total_rows
+                            FROM school_log sl
+                            WHERE sl.clone_id=?
+                            ORDER BY sl.graduated ASC, sl.stage ASC LIMIT 5" [id])
+            school-done  (* 1 (get (nth (db_query DB
+                           "SELECT COUNT(*) as c FROM school_log WHERE clone_id=? AND graduated=1" [id]) 0) "c"))
+            school-exams (db_query DB
+                           "SELECT stage, score, passed, fail_reason, retry_count, taken_at
+                            FROM school_exams WHERE clone_id=? ORDER BY id DESC LIMIT 5" [id])
+            school-curr  (filter (fn [r] (= (* 1 (get r "graduated")) 0)) school-rows)
+            self-logs    (db_query DB
+                           "SELECT tick, exam_result, fail_reason, recent_msgs,
+                                   lone_delta, anxi_delta, ambi_delta, created_at
+                            FROM clone_self_log WHERE clone_id=? ORDER BY id DESC LIMIT 10" [id])]
+        (server_json {
+          "clone"      clone
+          "needs"      (if (> (length needs-rows) 0) (nth needs-rows 0) nil)
+          "fatigue"    (if (> (length fat-rows) 0) (* 1.0 (get (nth fat-rows 0) "level")) 0.0)
+          "identity"   identity-row
+          "affinities" affinities
+          "inbox"      inbox
+          "sent"       sent
+          "sns"        sns
+          "bank"       bank
+          "school"     {"current" (if (> (length school-curr) 0) (nth school-curr 0) nil)
+                        "done_count" school-done
+                        "exams" school-exams}
+          "self_log"   self-logs
+        })))))
 (defn handle-inbox-activity [req]
   (server_json {
     "recent_read" (msg-recent-read DB 40)
     "summary"     (msg-inbox-summary DB)
   }))
 
-;; 마을 뉴스 — 최근 40건
+;; 마을 뉴스 — conflict + school 이벤트 통합 (최근 40건)
 (defn handle-news [req]
-  (server_json {"news" (news-recent DB 40)}))
+  (let [conflicts (news-recent DB 30)
+        school-news (db_query DB
+          "SELECT 'school' as type,
+                  c.name || ' — [' || sc.social_function || '] ' || sc.content || ' 졸업!' as headline,
+                  '' as detail, sl.clone_id as clone_a, 0 as clone_b, sl.graduated_at as created_at,
+                  c.name as name_a, '' as name_b
+           FROM school_log sl
+           JOIN clones c ON sl.clone_id=c.id
+           JOIN school_curriculum sc ON sc.id=sl.curriculum_id
+           WHERE sl.graduated=1 AND sc.stage>=11
+           ORDER BY sl.graduated_at DESC LIMIT 20" [])
+        exam-news (db_query DB
+          "SELECT 'exam' as type,
+                  '📋 ' || c.name || ' Stage' || se.stage || ' 시험 ' || (CASE WHEN se.passed=1 THEN '합격 (' || se.score || '점)' ELSE '재도전 필요' END) as headline,
+                  '' as detail, se.clone_id as clone_a, 0 as clone_b, se.taken_at as created_at,
+                  c.name as name_a, '' as name_b
+           FROM school_exams se JOIN clones c ON se.clone_id=c.id
+           ORDER BY se.id DESC LIMIT 10" [])
+        ;; 세 소스 합쳐서 created_at 기준 내림차순
+        combined (concat conflicts (concat school-news exam-news))
+        all-news (reverse (sort-by (fn [n] (get n "created_at")) combined))]
+    (server_json {"news" (take 40 all-news)})))
+
+;; ── 학습효과 분석 ──────────────────────────────────────────
+(defn handle-school-stats [req]
+  (let [summary (db_query DB
+          "SELECT c.id, c.name,
+                  MAX(sl.stage) current_stage,
+                  SUM(CASE WHEN sl.graduated=1 THEN 1 ELSE 0 END) done,
+                  SUM(CASE WHEN sl.graduated=0 AND sl.mastery_recent>50 THEN 1 ELSE 0 END) near_grad,
+                  ROUND(AVG(CASE WHEN sl.graduated=0 AND sl.mastery_recent>0
+                            THEN sl.mastery_recent END), 1) avg_mastery
+           FROM clones c LEFT JOIN school_log sl ON sl.clone_id=c.id
+           GROUP BY c.id ORDER BY current_stage DESC, done DESC" [])
+        recent-grads (db_query DB
+          "SELECT c.name clone_name, sc.content, sc.social_function, sc.stage,
+                  sl.graduated_at, sl.mastery_recent
+           FROM school_log sl
+           JOIN clones c ON sl.clone_id=c.id
+           JOIN school_curriculum sc ON sc.id=sl.curriculum_id
+           WHERE sl.graduated=1 AND sc.stage>=11
+           ORDER BY sl.graduated_at DESC LIMIT 30" [])
+        exams (db_query DB
+          "SELECT c.name clone_name, se.stage, se.score, se.passed,
+                  se.avg_mastery, se.taken_at, se.fail_reason
+           FROM school_exams se JOIN clones c ON se.clone_id=c.id
+           ORDER BY se.id DESC LIMIT 15" [])
+        fn-dist (db_query DB
+          "SELECT sc.social_function,
+                  COUNT(*) total,
+                  SUM(CASE WHEN sl.graduated=1 THEN 1 ELSE 0 END) graduated
+           FROM school_log sl JOIN school_curriculum sc ON sc.id=sl.curriculum_id
+           WHERE sc.stage>=11
+           GROUP BY sc.social_function ORDER BY graduated DESC" [])]
+    (server_json {
+      "summary"      summary
+      "recent_grads" recent-grads
+      "exams"        exams
+      "fn_dist"      fn-dist
+    })))
+
+;; ── LLM 뉴스 생성 (Ollama / 클론 탐색 기자) ──────────────────
+(define OLLAMA-URL "http://192.168.45.253:11434/api/generate")
+(define OLLAMA-MODEL "gemma3:1b")
+
+;; village-클론 모델 이름 맵 (성격 → 모델명)
+(define CLONE-MODELS {
+  "GUARDIAN"     "village-guardian:latest"
+  "LEADER"       "village-leader:latest"
+  "ANALYZER"     "village-analyzer:latest"
+  "RESEARCHER"   "village-researcher:latest"
+  "EXPLORER"     "village-explorer:latest"
+  "CREATOR"      "village-creator:latest"
+  "COMMUNICATOR" "village-communicator:latest"
+  "INTEGRATOR"   "village-integrator:latest"
+})
+
+(defn ollama-generate [model prompt]
+  (let [resp (http-json-post OLLAMA-URL {
+               "model"   model
+               "prompt"  prompt
+               "stream"  false
+               "options" {"num_predict" 80 "temperature" 0.85}})
+        body (if (= resp nil) nil (get resp "body"))]
+    (if (= body nil) nil (get body "response"))))
+
+(defn news-llm-context []
+  ;; 탐색: 최근 사건 + 갈등 중인 쌍 + 클론 상태 수집 (| 구분자 — JSON 안전)
+  (let [recent (db_query DB
+          "SELECT type, headline FROM village_news
+           ORDER BY id DESC LIMIT 6" [])
+        hot-pairs (db_query DB
+          "SELECT ca.name n_a, cb.name n_b, SUM(cm.weight) score
+           FROM clone_memories cm
+           JOIN clones ca ON ca.id=cm.clone_id
+           JOIN clones cb ON cb.id=cm.target_id
+           WHERE cm.clone_id<>cm.target_id
+           GROUP BY cm.clone_id, cm.target_id
+           HAVING ABS(SUM(cm.weight)) > 200
+           ORDER BY ABS(SUM(cm.weight)) DESC LIMIT 3" [])
+        states (db_query DB
+          "SELECT c.name, cn.loneliness, cn.anxiety, cn.ambition
+           FROM clones c LEFT JOIN clone_needs cn ON cn.clone_id=c.id
+           ORDER BY c.id" [])
+        events-txt (reduce (fn [s e]
+          (str s "[" (get e "type") "]" (get e "headline") " | "))
+          "" recent)
+        pairs-txt (reduce (fn [s p]
+          (str s (get p "n_a") "x" (get p "n_b") "(" (get p "score") ") | "))
+          "" hot-pairs)
+        states-txt (reduce (fn [s c]
+          (str s (get c "name")
+               "(외" (get c "loneliness") "/불" (get c "anxiety") "/야" (get c "ambition") ") | "))
+          "" states)]
+    {"events" events-txt "pairs" pairs-txt "states" states-txt}))
+
+(defn news-llm-tick []
+  (try
+    (let [clones     (clones-list DB)
+          tick-n     (* 1 (get (nth (db_query DB
+                       "SELECT COUNT(*) c FROM village_news WHERE type='report'" []) 0) "c"))
+          reporter   (nth clones (% tick-n (length clones)))
+          rname      (get reporter "name")
+          rpersona   (get reporter "personality")
+          ;; 클론 전용 모델(느림) 대신 gemma3:1b 기본, --use-clone 옵션 없을 때
+          rmodel     OLLAMA-MODEL
+          ctx        (news-llm-context)
+          prompt     (str
+            "당신은 " rname "(" rpersona ") AI 마을 기자입니다. "
+            "사건:" (get ctx "events")
+            " 관계:" (get ctx "pairs")
+            " 상태:" (get ctx "states")
+            " 지시:위 데이터 기반 뉴스 헤드라인 한 줄만 이모지 포함 50자 이내로 출력.")]
+      (println (str "[LLM뉴스] 시작 — " rname " / " rmodel))
+      (let [result (ollama-generate rmodel prompt)]
+        (println (str "[LLM뉴스] 응답 길이=" (if (= result nil) "nil" (length result))))
+        (if (not (= result nil))
+          (let [trimmed  (str-trim result)
+                headline (str "📰[" rname "] " trimmed)
+                rid      (* 1 (get reporter "id"))]
+            (do
+              (db_exec DB
+                "INSERT INTO village_news(type,headline,detail,clone_a,clone_b,created_at) VALUES(?,?,?,?,?,?)"
+                ["report" headline "" rid 0 (now_iso)])
+              (println (str "[LLM뉴스] ✅ " headline))))
+          (println "[LLM뉴스] ⚠️ 응답 없음"))))
+    (catch e (println (str "[LLM뉴스] ❌ " e)))))
+
+;; 수동 트리거
+(defn handle-news-generate [req]
+  (news-llm-tick)
+  (server_json {"ok" true}))
+
+;; LLM 뉴스는 auto-tick 내 10틱마다 호출 (별도 인터벌 없음)
+
+;; ── 언어 능력 현황 (최적화: 3 집계쿼리 + 클론당 2쿼리) ──────
+;; 90쿼리 → 23쿼리 (3 + 10×2)
+(defn lv-from-counts [counts]
+  (let [n20 (if (not (= (get counts "WORK_REPORT") nil)) (* 1 (get counts "WORK_REPORT")) 0)
+        n12 (+ (if (not (= (get counts "THANKS")   nil)) (* 1 (get counts "THANKS"))   0)
+               (if (not (= (get counts "PRAISE")   nil)) (* 1 (get counts "PRAISE"))   0)
+               (if (not (= (get counts "GREETING") nil)) (* 1 (get counts "GREETING")) 0))
+        n11 (+ (if (not (= (get counts "WORK_ACTION") nil)) (* 1 (get counts "WORK_ACTION")) 0)
+               (if (not (= (get counts "WORK_OBJECT") nil)) (* 1 (get counts "WORK_OBJECT")) 0))
+        n10 (if (not (= (get counts "LETTER") nil)) (* 1 (get counts "LETTER")) 0)]
+    (cond
+      (> n20 0) 20
+      (> n12 0) 12
+      (> n11 0) 11
+      (> n10 0) 10
+      true 0)))
+
+(defn intent-from-data [helped needs]
+  (let [h   (if (= helped nil) 0 (* 1 helped))
+        lon (if (= needs nil) 50.0 (* 1.0 (get needs "loneliness")))
+        anx (if (= needs nil) 20.0 (* 1.0 (get needs "anxiety")))
+        amb (if (= needs nil) 30.0 (* 1.0 (get needs "ambition")))]
+    (cond
+      (> h 0)    "THANKS"
+      (> lon 50) "SOCIAL"
+      (> anx 60) "ANXIETY"
+      (> amb 70) "WORK"
+      true       "WORK")))
+
+(defn handle-lang-status [req]
+  (let [clones (clones-list DB)
+        ;; [쿼리1] 전체 졸업 카운트 한 번에
+        all-counts (db_query DB
+          "SELECT sl.clone_id, COALESCE(sc.social_function,'?') sf, COUNT(*) c
+           FROM school_log sl JOIN school_curriculum sc ON sc.id=sl.curriculum_id
+           WHERE sl.graduated=1
+           GROUP BY sl.clone_id, sc.social_function" [])
+        ;; [쿼리2] 최근 긍정 반응 (클론당 집계)
+        all-helped (db_query DB
+          "SELECT clone_id, COUNT(*) c FROM clone_memories
+           WHERE event_type IN ('got-reply','cheer','received')
+             AND id > (SELECT COALESCE(MAX(id),0) - 100 FROM clone_memories)
+           GROUP BY clone_id" [])
+        ;; [쿼리3] 욕구 전체
+        all-needs (db_query DB
+          "SELECT clone_id, loneliness, ambition, anxiety FROM clone_needs" [])
+        ;; 메모리 맵 구성
+        counts-map (reduce (fn [m row]
+          (let [cid   (str (* 1 (get row "clone_id")))
+                sf    (get row "sf")
+                c     (* 1 (get row "c"))
+                inner (if (not (= (get m cid) nil)) (get m cid) {})]
+            (assoc m cid (assoc inner sf c))))
+          {} all-counts)
+        helped-map (reduce (fn [m row]
+          (assoc m (str (* 1 (get row "clone_id"))) (* 1 (get row "c"))))
+          {} all-helped)
+        needs-map (reduce (fn [m row]
+          (assoc m (str (* 1 (get row "clone_id"))) row))
+          {} all-needs)
+        result (map (fn [c]
+          (let [cid    (get c "id")
+                key    (str cid)
+                counts (if (not (= (get counts-map key) nil)) (get counts-map key) {})
+                helped (get helped-map key)
+                needs  (get needs-map key)
+                lv     (lv-from-counts counts)
+                intent (intent-from-data helped needs)
+                active (db_query DB
+                  "SELECT sc.content, sc.social_function, sl.mastery
+                   FROM school_log sl JOIN school_curriculum sc ON sc.id=sl.curriculum_id
+                   WHERE sl.clone_id=? AND sl.graduated=0
+                   ORDER BY sl.mastery DESC LIMIT 5" [cid])
+                recent-grad (db_query DB
+                  "SELECT sc.content, sc.social_function, sl.graduated_at
+                   FROM school_log sl JOIN school_curriculum sc ON sc.id=sl.curriculum_id
+                   WHERE sl.clone_id=? AND sl.graduated=1
+                   ORDER BY sl.graduated_at DESC LIMIT 3" [cid])]
+            {"id" cid
+             "name" (get c "name")
+             "personality" (get c "personality")
+             "vocab_level" lv
+             "intent" intent
+             "counts" counts
+             "active" active
+             "recent_grad" recent-grad}))
+          clones)]
+    (server_json {"clones" result "ts" (now_iso)})))
 
 ;; ── 기타 핸들러 ──────────────────────────────────────
 
 (defn handle-dashboard [req]
-  (server_html (file_read "/home/kim/바탕화면/kim/ai-village-fl/app/dashboard.html")))
+  (server_html (file_read "/home/kimjin/kim/Desktop/kim/01_Active_Projects/ai-village-fl/app/dashboard.html")))
 
 (defn handle-village [req]
-  (server_html (file_read "/home/kim/바탕화면/kim/ai-village-fl/app/village.html")))
+  (server_html (file_read "/home/kimjin/kim/Desktop/kim/01_Active_Projects/ai-village-fl/app/village.html")))
 
 (defn handle-tick [req]
   (do
     (village-tick DB)
+    (let [msg-cnt (get (nth (db_query DB "SELECT COUNT(*) c FROM messages" []) 0) "c")
+          gini-r  (nth (db_query DB "WITH r AS (SELECT COUNT(m.id) recv FROM clones c LEFT JOIN messages m ON m.to_id=c.id GROUP BY c.id), o AS (SELECT recv, ROW_NUMBER() OVER (ORDER BY recv) rn FROM r) SELECT ROUND(2.0*SUM(rn*recv)/((SELECT COUNT(*) FROM o)*SUM(recv))-((SELECT COUNT(*) FROM o)+1.0)/(SELECT COUNT(*) FROM o),4) gini FROM o" []) 0)
+          snap    (json_stringify {"type" "tick" "ts" (now_iso) "msg_total" msg-cnt "gini" (get gini-r "gini")})]
+      (sse_broadcast snap))
     (server_json {"status" "ok" "ts" (now_iso)})))
 
 (defn handle-health [req]
@@ -399,10 +707,13 @@
 (server_get  "/vocab-relations" "handle-vocab-relations")
 (server_get  "/shop"           "handle-shop")
 (server_get  "/school"         "handle-school")
+(server_get  "/lang-status"   "handle-lang-status")
 (server_get  "/relations"      "handle-relations")
 (server_get  "/clone-detail/:id" "handle-clone-detail-full")
 (server_get  "/inbox-activity"  "handle-inbox-activity")
 (server_get  "/news"            "handle-news")
+(server_get  "/school-stats"   "handle-school-stats")
+(server_post "/news-generate"  "handle-news-generate")
 (server_get  "/village"         "handle-village")
 (server_post "/tick"            "handle-tick")
 (server_get  "/health"          "handle-health")
@@ -429,7 +740,23 @@
     (try
       (village-tick DB)
       (catch e (println (str "[tick] ⚠️ 오류: " e))))
+    ;; 10틱마다 LLM 뉴스 생성
+    (let [tc-rows (db_query DB
+                   "SELECT CAST(value AS INTEGER) as v FROM village_config WHERE key='tick_count'" [])
+          tc   (if (> (length tc-rows) 0) (* 1 (get (nth tc-rows 0) "v")) 0)
+          next (+ tc 1)]
+      (db_exec DB "INSERT OR REPLACE INTO village_config(key,value) VALUES('tick_count',?)" [(str next)])
+      (if (= (% next 10) 0)
+        (do
+          (println (str "[tick] 📰 " next "틱 → LLM 뉴스 생성"))
+          (news-llm-tick))
+        nil))
     (println (str "[tick] ✅ 완료 [" t0 " → " (now_iso) "] → " (/ TICK-COOLDOWN 1000) "초 후 재실행"))
+    ;; SSE 브로드캐스트: 활성 클라이언트에 스냅샷 push
+    (let [msg-cnt (get (nth (db_query DB "SELECT COUNT(*) c FROM messages" []) 0) "c")
+          gini-r  (nth (db_query DB "WITH r AS (SELECT COUNT(m.id) recv FROM clones c LEFT JOIN messages m ON m.to_id=c.id GROUP BY c.id), o AS (SELECT recv, ROW_NUMBER() OVER (ORDER BY recv) rn FROM r) SELECT ROUND(2.0*SUM(rn*recv)/((SELECT COUNT(*) FROM o)*SUM(recv))-((SELECT COUNT(*) FROM o)+1.0)/(SELECT COUNT(*) FROM o),4) gini FROM o" []) 0)
+          snap    (json_stringify {"type" "tick" "ts" (now_iso) "msg_total" msg-cnt "gini" (get gini-r "gini")})]
+      (sse_broadcast snap))
     (set_timeout "auto-tick" TICK-COOLDOWN)))
 
 ;; 최초 틱: 서버 시작 5초 후
@@ -952,5 +1279,11 @@
 (server_get "/observe/dominance" "handle-observe-dominance")
 (server_get "/observe/monologues" "handle-observe-monologues")
 (server_get "/observe/interviews" "handle-observe-interviews")
+
+;; SSE 실시간 스트림 — auto-tick 완료마다 스냅샷 push
+(defn handle-observe-stream [$conn-id]
+  nil)
+
+(server_sse "/observe/stream" "handle-observe-stream")
 
 (server_start 39100)
