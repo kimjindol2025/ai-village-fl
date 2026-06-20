@@ -228,6 +228,25 @@
       {"clone_id" clone-id})))
 
 ;; ── 욕구 만족 ─────────────────────────────────────────
+;; ── 욕구 증가 (이벤트 기반) ───────────────────────────
+(defn needs-raise [db clone-id need-key amount]
+  (let [needs (needs-get db clone-id)]
+    (if (= needs nil)
+      nil
+      (let [cur     (* 1.0 (get needs need-key))
+            new-val (clamp100 (+ cur amount))
+            ts      (now_iso)
+            upd     (cond
+              (= need-key "loneliness") {"loneliness" new-val "updated_at" ts}
+              (= need-key "anxiety")    {"anxiety"    new-val "updated_at" ts}
+              (= need-key "ambition")   {"ambition"   new-val "updated_at" ts}
+              (= need-key "curiosity")  {"curiosity"  new-val "updated_at" ts}
+              (= need-key "rest")       {"rest"       new-val "updated_at" ts}
+              (= need-key "fun")        {"fun"        new-val "updated_at" ts}
+              {"updated_at" ts})]
+        (db_update db "clone_needs" upd {"clone_id" clone-id})))))
+
+;; ── 욕구 만족 (이벤트 기반) ───────────────────────────
 (defn needs-satisfy [db clone-id need-key amount]
   (let [needs (needs-get db clone-id)]
     (if (= needs nil)

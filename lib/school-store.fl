@@ -417,18 +417,33 @@
 ;; ── 욕구·피로도 기반 정답률 ──────────────────────────
 ;; 성격 ≠ 지능 — 현재 상태(야망·호기심·외로움)가 학습 결정
 
+;; 성격별 학습 보너스
+(defn persona-study-bonus [persona]
+  (cond
+    (= persona "RESEARCHER")  15
+    (= persona "ANALYZER")    10
+    (= persona "EXPLORER")     5
+    (= persona "CREATOR")      5
+    (= persona "GUARDIAN")     3
+    (= persona "LEADER")      -5
+    0))
+
 (defn quiz-correct-rate-full [db clone-id fat-level]
   (let [needs-rows (db_query db "SELECT ambition, curiosity, loneliness FROM clone_needs WHERE clone_id=?" [clone-id])
         ambi (if (> (length needs-rows) 0) (* 1.0 (get (nth needs-rows 0) "ambition"))  50.0)
         curi (if (> (length needs-rows) 0) (* 1.0 (get (nth needs-rows 0) "curiosity")) 50.0)
         lone (if (> (length needs-rows) 0) (* 1.0 (get (nth needs-rows 0) "loneliness")) 50.0)
+        ;; 성격 조회
+        clone-rows (db_query db "SELECT personality FROM clones WHERE id=?" [clone-id])
+        persona    (if (> (length clone-rows) 0) (get (nth clone-rows 0) "personality") "")
         ;; 기본 75% + 야망 보너스 + 호기심 보너스 - 외로움 패널티
-        bonus-ambi (if (>= ambi 50.0) 5 0)
-        bonus-curi (if (>= curi 50.0) 5 0)
-        pen-lone   (if (>= lone 70.0) -10 0)
-        ;; 피로도 패널티 (기존 유지)
-        pen-fat    (- 0 (floor (* fat-level 0.25)))
-        rate       (+ 75 bonus-ambi bonus-curi pen-lone pen-fat)]
+        bonus-ambi   (if (>= ambi 50.0) 5 0)
+        bonus-curi   (if (>= curi 50.0) 5 0)
+        ;; 외로움: 85%+ → -18, 70%+ → -10
+        pen-lone     (cond (>= lone 85.0) -18 (>= lone 70.0) -10 0)
+        pen-fat      (- 0 (floor (* fat-level 0.25)))
+        bonus-persona (persona-study-bonus persona)
+        rate         (+ 75 bonus-ambi bonus-curi pen-lone pen-fat bonus-persona)]
     (max 20 (min 95 rate))))
 
 ;; 하위 호환 — school-quiz-tick에서 personality/fat만 넘기는 구버전 호출 대비
@@ -459,7 +474,7 @@
       (let [active-cnt (* 1 (get (nth (db_query db
                 "SELECT COUNT(*) as c FROM school_log
                  WHERE clone_id=? AND graduated=0 AND stage=?" [clone-id cur-stage]) 0) "c"))
-            need (- 7 active-cnt)]
+            need (- 20 active-cnt)]
         (if (<= need 0)
           0
           (let [new-items (db_query db
@@ -480,42 +495,176 @@
               new-items)
             (length new-items)))))))
 
-;; ── 매 틱 퀴즈: 현재 stage 활성 항목 7개 ─────────────
+;; ── 경험 기반 학습 (LLM 스타일) ─────────────────────────
+;; 랜덤 75% 제거 → 실제 경험이 학습 강도 결정
+;; 읽기=수동학습(약), 쓰기=능동학습(강), 미활동=망각
 
+(defn school-experience-tick [db clone-id fat-level]
+  (let [cur-stage  (school-get-stage db clone-id)]
+    (if (= cur-stage nil) []
+      (let [
+        ;; ── 이번 틱 행동 파악 ──
+        ;; 최근 보낸 메시지 (채널별)
+        sent-rows  (db_query db
+          "SELECT channel FROM messages WHERE from_id=?
+           ORDER BY id DESC LIMIT 5" [clone-id])
+        sent-email (> (length (filter (fn [m] (= (get m "channel") "email")) sent-rows)) 0)
+        sent-phone (> (length (filter (fn [m] (= (get m "channel") "phone")) sent-rows)) 0)
+        sent-sns   (> (length (filter (fn [m] (= (get m "channel") "sns"))   sent-rows)) 0)
+        any-sent   (> (length sent-rows) 0)
+
+        ;; 최근 받은 메시지
+        recv-count (* 1 (get (nth (db_query db
+          "SELECT COUNT(*) as c FROM messages WHERE to_id=?
+           AND id > (SELECT COALESCE(MAX(id),0)-6 FROM messages)" [clone-id]) 0) "c"))
+
+        ;; 갈등 최근 경험
+        conflict   (* 1 (get (nth (db_query db
+          "SELECT COUNT(*) as c FROM village_news
+           WHERE type='conflict' AND (clone_a=? OR clone_b=?)
+           AND id > (SELECT COALESCE(MAX(id),0)-5 FROM village_news)"
+          [clone-id clone-id]) 0) "c"))
+
+        ;; 현재 욕구
+        needs-rows (db_query db
+          "SELECT loneliness, anxiety, ambition, curiosity FROM clone_needs WHERE clone_id=?" [clone-id])
+        ambi  (if (> (length needs-rows) 0) (* 1.0 (get (nth needs-rows 0) "ambition"))  50.0)
+        curi  (if (> (length needs-rows) 0) (* 1.0 (get (nth needs-rows 0) "curiosity")) 50.0)
+
+        ;; ── 활성 학습 항목 선택 ──
+        ;; mastery 낮은 것 우선 (더 필요한 것 먼저)
+        active (db_query db
+          "SELECT sl.id, sc.content, sc.social_function, sc.item_type,
+                  sl.quiz_count, sl.correct, sl.mastery_recent
+           FROM school_log sl
+           JOIN school_curriculum sc ON sl.curriculum_id=sc.id
+           WHERE sl.clone_id=? AND sl.graduated=0 AND sl.stage=?
+           ORDER BY sl.mastery_recent ASC LIMIT 7" [clone-id cur-stage])]
+
+      (map (fn [row]
+        (let [lid        (* 1 (get row "id"))
+              sfn        (get row "social_function")
+              itype      (get row "item_type")
+              old-recent (* 1.0 (get row "mastery_recent"))
+              old-qc     (* 1 (get row "quiz_count"))
+
+              ;; ── 경험 매칭: 이 단어가 이번 틱 활동과 관련 있나? ──
+              exp-match  (cond
+                (and sent-email
+                     (or (= sfn "WORK_ACTION") (= sfn "WORK_OBJECT")
+                         (= sfn "WORK_REPORT") (= sfn "THANKS")))     true
+                (and sent-phone
+                     (or (= sfn "SOCIAL") (= sfn "GREETING") (= sfn "JOY"))) true
+                (and sent-sns
+                     (or (= sfn "PRAISE") (= sfn "JOY") (= sfn "SOCIAL")))  true
+                (and (> conflict 0)
+                     (or (= sfn "NEGATIVE") (= sfn "ANXIETY")))              true
+                (and (> recv-count 0)
+                     (or (= sfn "THANKS") (= sfn "SOCIAL") (= sfn "HELP"))) true
+                (or (= itype "sentence-fill") (= itype "connector")
+                    (= itype "paragraph"))                                    true
+                true false)
+
+              ;; ── 생산(쓰기) > 수용(읽기) 학습 강도 ──
+              ;; 쓰기+매칭: 90%   → 생산 효과 (가장 강)
+              ;; 쓰기비매칭: 55%  → 생산 효과 (중간)
+              ;; 대화(답장):  65%  → 대화 효과 (사회적 학습)
+              ;; 읽기 수신:   30%  → 수용 효과 (약함 — 읽기는 느림)
+              ;; 아무 활동:   15%  → 망각 방향
+              got-reply  (* 1 (get (nth (db_query db
+                "SELECT COUNT(*) as c FROM clone_memories
+                 WHERE clone_id=? AND event_type='got-reply'
+                 AND id > (SELECT COALESCE(MAX(id),0)-4 FROM clone_memories WHERE clone_id=?)"
+                [clone-id clone-id]) 0) "c"))
+              exp-rate   (cond
+                (and any-sent exp-match)
+                  (min 95 (+ 78 (floor (* ambi 0.1)) (floor (* curi 0.1))))
+                (and (> got-reply 0) exp-match)
+                  (min 80 (+ 62 (floor (* curi 0.1))))
+                any-sent
+                  (min 60 (+ 45 (floor (* curi 0.08))))
+                (> recv-count 0)
+                  (min 35 (+ 25 (floor (* curi 0.05))))
+                true
+                  (max 8 (- 15 (floor (* fat-level 0.2)))))
+
+              ;; ── 망각: 활동 없으면 더 강한 감쇠 ──
+              decay      (cond
+                (and (not any-sent) (< recv-count 1) (= conflict 0)) -2.5
+                (and (not any-sent) (> recv-count 0))                 -0.5
+                true 0.0)
+
+              is-ok      (< (rand-int 100) exp-rate)
+              new-qc     (+ old-qc 1)
+              new-c      (+ (* 1 (get row "correct")) (if is-ok 1 0))
+              new-m      (* 100.0 (/ (* 1.0 new-c) new-qc))
+              new-recent (min 99.0 (max 0.0
+                           (+ (* old-recent 0.9)
+                              (if is-ok 10.0 0.0)
+                              decay)))
+              grad       (if (and (>= new-recent 90.0) (>= new-qc 10)) 1 0)]
+
+          (db_exec db
+            "UPDATE school_log
+             SET quiz_count=?, correct=?, wrong=wrong+?, mastery=?, mastery_recent=?,
+                 graduated    = CASE WHEN ?=1 THEN 1 ELSE graduated END,
+                 graduated_at = CASE WHEN ?=1 AND graduated=0 THEN ? ELSE graduated_at END,
+                 last_quiz_at = ?
+             WHERE id=?"
+            [new-qc new-c (if is-ok 0 1) new-m new-recent
+             grad grad (now_iso) (now_iso) lid])
+
+          {"word" (get row "content") "ok" is-ok
+           "mastery" new-recent "grad" grad "stage" cur-stage
+           "exp-match" exp-match "rate" exp-rate}))
+      active)))))
+
+;; ── 수동 학습: 사회적 전염 포함 ─────────────────────────
+;; 발신자 마스터리 × 친밀도 → 수신자 학습 가속
+;; 읽기 효과는 약하게 (생산 < 수용)
+
+(defn school-passive-learn [db clone-id]
+  (let [recv-msgs (db_query db
+        "SELECT body, from_id FROM messages WHERE to_id=?
+         ORDER BY id DESC LIMIT 3" [clone-id])]
+    (map (fn [msg]
+      (let [sender-id  (* 1 (get msg "from_id"))
+            body       (get msg "body")
+            ;; 발신자 평균 마스터리 (사회적 전염 강도 결정)
+            sender-m   (* 1.0 (get (nth (db_query db
+              "SELECT COALESCE(AVG(mastery_recent),0) as am
+               FROM school_log WHERE clone_id=? AND graduated=1" [sender-id]) 0) "am"))
+            ;; 발신자와의 친밀도
+            aff-rows   (db_query db
+              "SELECT COALESCE(SUM(weight),0) as aff FROM clone_memories
+               WHERE clone_id=? AND target_id=?" [clone-id sender-id])
+            affinity   (* 1.0 (get (nth aff-rows 0) "aff"))
+            ;; 읽기 기본값: +1.5 (약함)
+            ;; 고마스터리 발신자: +0.5 추가 (사회적 전염)
+            ;; 친밀도 높으면: +0.5~1.0 추가 (관계 학습)
+            base       1.5
+            contagion  (if (> sender-m 80.0) 1.0
+                         (if (> sender-m 60.0) 0.5 0.0))
+            aff-bonus  (if (> affinity 3000) 1.0
+                         (if (> affinity 500) 0.3 0.0))
+            boost      (+ base contagion aff-bonus)]
+        (db_exec db
+          "UPDATE school_log
+           SET mastery_recent = MIN(99.0, mastery_recent * 0.95 + ?),
+               quiz_count     = quiz_count + 1,
+               last_quiz_at   = ?
+           WHERE clone_id=? AND graduated=0
+             AND curriculum_id IN (
+               SELECT id FROM school_curriculum
+               WHERE length(content) >= 2
+                 AND ? LIKE '%' || content || '%'
+             )"
+          [boost (now_iso) clone-id body])))
+    recv-msgs)))
+
+;; 하위 호환 래퍼
 (defn school-quiz-tick [db clone-id personality fat-level]
-  (let [cur-stage (school-get-stage db clone-id)
-        rate      (quiz-correct-rate-full db clone-id fat-level)]
-    (if (= cur-stage nil)
-      []
-      (let [active (db_query db
-              "SELECT sl.id, sc.content, sl.quiz_count, sl.correct, sl.wrong, sl.mastery_recent
-               FROM school_log sl
-               JOIN school_curriculum sc ON sl.curriculum_id = sc.id
-               WHERE sl.clone_id=? AND sl.graduated=0 AND sl.stage=?
-               LIMIT 7" [clone-id cur-stage])]
-        (map (fn [row]
-          (let [lid        (* 1 (get row "id"))
-                is-ok      (< (rand-int 100) rate)
-                new-qc     (+ (* 1 (get row "quiz_count")) 1)
-                new-c      (+ (* 1 (get row "correct")) (if is-ok 1 0))
-                new-w      (+ (* 1 (get row "wrong"))   (if is-ok 0 1))
-                new-m      (* 100.0 (/ (* 1.0 new-c) new-qc))
-                ;; EMA α=0.1: 최근 ~10회 창 기반 숙련도
-                old-recent (* 1.0 (get row "mastery_recent"))
-                new-recent (min 99.0 (+ (* old-recent 0.9) (if is-ok 10.0 0.0)))
-                ;; 졸업 = 최근 숙련도 90%+ (누구든 충분히 반복하면 가능)
-                grad       (if (and (>= new-recent 90.0) (>= new-qc 10)) 1 0)]
-            (db_exec db
-              "UPDATE school_log
-               SET quiz_count=?, correct=?, wrong=?, mastery=?, mastery_recent=?,
-                   graduated    = CASE WHEN ?=1 THEN 1 ELSE graduated END,
-                   graduated_at = CASE WHEN ?=1 AND graduated=0 THEN ? ELSE graduated_at END,
-                   last_quiz_at = ?
-               WHERE id=?"
-              [new-qc new-c new-w new-m new-recent grad grad (now_iso) (now_iso) lid])
-            {"word" (get row "content") "ok" is-ok
-             "mastery" new-recent "grad" grad "stage" cur-stage}))
-          active)))))
+  (school-experience-tick db clone-id fat-level))
 
 ;; ── 실전 단어 사용 → 정답 1회 보정 ───────────────────
 
@@ -712,6 +861,9 @@
         next   (school-stage-next stage)]
     (if pass
       (do
+        ;; 합격: 불안 감소 + 야망 자극 (성취감)
+        (needs-satisfy db clone-id "anxiety" 5.0)
+        (needs-raise db clone-id "ambition" 15.0)
         (if (= next 99)
           (println (str "  [🏫졸업🎓] Stage" stage " 합격(" (floor score) "점) — 전과정 졸업!"))
           (println (str "  [진급🎉] Stage" stage "→" next " 합격(" (floor score) "점)"))))
@@ -719,10 +871,14 @@
         ;; mastery_recent=30 리셋 (완전 처음 아님, 흔적 유지)
         (db_exec db "UPDATE school_log SET graduated=0, mastery_recent=30
                      WHERE clone_id=? AND stage=?" [clone-id stage])
+        ;; 불합격: 불안 증가 + 야망 일시 하락 (좌절)
+        (needs-raise db clone-id "anxiety" 10.0)
+        (needs-satisfy db clone-id "ambition" 5.0)
         (println (str "  [재수강📚] Stage" stage
                       " 불합격(" (floor score) "점)"
                       " 원인:" reason
                       " (" (+ retry 1) "번째 재수강)"))))))
+
 
 ;; 시험 결과 목록 (대시보드용)
 (defn school-exam-stats [db]
@@ -753,29 +909,32 @@
 ;; ── 틱당 학습 루프: cursor가 ㄱ→ㄴ→ㄷ처럼 단어 순환 ──────
 ;; 배정된 전체 단어를 인덱스로 돌면서 매 틱 1개씩 복습
 (defn school-loop-tick [db clone-id cname fat-level]
-  (let [all-words (db_query db
-          "SELECT sl.id, sc.content as word, sl.mastery_recent, sl.quiz_count, sl.graduated
+  ;; 스페이스드 리피티션: 숙련도 낮은 미졸업 항목 우선
+  (let [item-rows (db_query db
+          "SELECT sl.id, sc.content as word, sc.difficulty,
+                  sl.mastery_recent, sl.quiz_count, sl.graduated
            FROM school_log sl
-           JOIN school_curriculum sc ON sc.id=sl.curriculum_id
-           WHERE sl.clone_id=? ORDER BY sl.id" [clone-id])
-        total (length all-words)]
-    (if (= total 0)
+           JOIN school_curriculum sc ON sc.id = sl.curriculum_id
+           WHERE sl.clone_id=? AND sl.graduated=0
+           ORDER BY sl.mastery_recent ASC, sl.last_quiz_at ASC
+           LIMIT 1" [clone-id])]
+    (if (= (length item-rows) 0)
       nil
-      (let [cr-rows (db_query db "SELECT CAST(value AS INTEGER) as v FROM village_config WHERE key=?"
-                      [(str "lc_" clone-id)])
-            cursor  (if (> (length cr-rows) 0) (* 1 (get (nth cr-rows 0) "v")) 0)
-            idx     (- cursor (* (floor (/ cursor total)) total))
-            item    (nth all-words idx)
-            lid     (* 1 (get item "id"))
-            word    (get item "word")
-            old-m   (* 1.0 (get item "mastery_recent"))
-            qc      (* 1 (get item "quiz_count"))
+      (let [item     (nth item-rows 0)
+            lid      (* 1 (get item "id"))
+            word     (get item "word")
+            diff     (* 1 (get item "difficulty"))
+            old-m    (* 1.0 (get item "mastery_recent"))
+            qc       (* 1 (get item "quiz_count"))
             was-grad (* 1 (get item "graduated"))
-            rate    (quiz-correct-rate-full db clone-id fat-level)
-            is-ok   (< (rand-int 100) rate)
-            new-qc  (+ qc 1)
-            new-m   (min 99.0 (+ (* old-m 0.9) (if is-ok 10.0 0.0)))
-            new-grad (if (and (>= new-m 90.0) (>= new-qc 10)) 1 0)]
+            base-rate (quiz-correct-rate-full db clone-id fat-level)
+            ;; 난이도 패널티: difficulty 1→0, 2→-5, 3→-10, 4→-15, 5→-20
+            diff-pen  (* -5 (max 0 (- diff 1)))
+            adj-rate  (max 20 (+ base-rate diff-pen))
+            is-ok     (< (rand-int 100) adj-rate)
+            new-qc    (+ qc 1)
+            new-m     (min 99.0 (+ (* old-m 0.9) (if is-ok 10.0 0.0)))
+            new-grad  (if (and (>= new-m 90.0) (>= new-qc 10)) 1 0)]
         (do
           (db_exec db
             "UPDATE school_log
@@ -788,9 +947,8 @@
              WHERE id=?"
             [new-qc new-m (if is-ok 1 0) (if is-ok 0 1)
              new-grad new-grad (now_iso) (now_iso) lid])
-          (db_exec db "INSERT OR REPLACE INTO village_config(key,value) VALUES(?,?)"
-            [(str "lc_" clone-id) (str (+ cursor 1))])
-          (println (str "  [📖] " cname " [" (+ idx 1) "/" total "] " word
+          (println (str "  [📖] " cname
+                        " [d" diff "] " word
                         " " (if is-ok "✓" "✗")
                         " 숙련" (floor new-m) "%"
                         (if (and (= new-grad 1) (= was-grad 0)) " 🎯졸업!" ""))))))))

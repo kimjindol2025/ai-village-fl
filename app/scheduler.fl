@@ -3,6 +3,7 @@
 (load "../lib/clones-store.fl")
 (load "../lib/behavior.fl")
 (load "../lib/messages-store.fl")
+(load "../lib/grammar.fl")
 (load "../lib/comms.fl")
 (load "../lib/memory-store.fl")
 (load "../lib/needs-store.fl")
@@ -16,10 +17,13 @@
 (load "../lib/self-store.fl")
 (load "../lib/conflict-store.fl")
 (load "../lib/cheer-store.fl")
+(load "../lib/lang-learn.fl")
 
-;; ── 학교 단어 사용 마킹 helper ─────────────────────
+;; ── 학교 단어 사용 마킹 + N-gram 학습 ──────────────
 (defn mark-words-used [db clone-id words]
-  (map (fn [w] (school-mark-used db clone-id (get w "word"))) words))
+  (do
+    (map (fn [w] (school-mark-used db clone-id (get w "word"))) words)
+    (lang-ngram-record db clone-id words)))
 
 ;; ── 욕구 기반 행동 ──────────────────────────────────
 
@@ -90,10 +94,13 @@
                           nil)
                         best-id (if (= goal-id nil) (memory-weighted-target-id db cid clones) goal-id)
                         others  (filter (fn [c] (not (= (get c "id") cid))) clones)
-                        target  (if (= best-id nil)
+                        ;; 자기자신을 타깃으로 선택하지 않도록 보정
+                        safe-best (if (or (= best-id nil) (= best-id cid)) nil best-id)
+                        target  (if (= safe-best nil)
                                   (nth others (rand-int (length others)))
-                                  (let [t (find-clone-by-id clones best-id)]
-                                    (if (= t nil) (nth others (rand-int (length others))) t)))
+                                  (let [t (find-clone-by-id clones safe-best)]
+                                    (if (or (= t nil) (= (get t "id") cid))
+                                      (nth others (rand-int (length others))) t)))
                         tid      (get target "id")
                         tname    (get target "name")
                         tpersona (get target "personality")
@@ -112,7 +119,7 @@
                           (let [words (vocab-pick db cid 2)
                                 vs    (vocab-score words)
                                 vtxt  (vocab-str words)
-                                pbody (str (phone-body persona tname points) vtxt)
+                                pbody (str (phone-body db cid persona tname points) vtxt)
                                 sent  (sentiment-score pbody)
                                 vdelta (relation-update db cid tid vs persona)
                                 _     (mark-words-used db cid words)]
@@ -129,11 +136,11 @@
                           (let [words (vocab-pick db cid 2)
                                 vs    (vocab-score words)
                                 vtxt  (vocab-str words)
-                                ebody (str (email-body cname persona tname points balance) vtxt)
+                                ebody (str (email-body db cid cname persona tname points balance) vtxt)
                                 sent  (sentiment-score ebody)
                                 vdelta (relation-update db cid tid vs persona)
                                 _ (mark-words-used db cid words)]
-                            (msg-send db cid tid "email" (email-subject persona) ebody)
+                            (msg-send db cid tid "email" (email-subject db cid persona) ebody)
                             (fatigue-add db cid (+ email-cost (fatigue-msg-sender vs)))
                             (fatigue-add db tid (fatigue-msg-receiver vs))
                             (relation-update db tid cid (fatigue-msg-relation-delta vs) tpersona)
@@ -159,7 +166,7 @@
                             (let [words  (vocab-pick db cid 2)
                                   vs     (vocab-score words)
                                   vtxt   (vocab-str words)
-                                  sbody  (str (sns-body cname persona points balance nil) vtxt)]
+                                  sbody  (str (sns-body db cid cname persona points balance nil) vtxt)]
                               (msg-send db cid nil "sns" nil sbody)
                               (fatigue-add db cid sns-cost)
                               (println (str "  [회피→SNS] " cname " (" tname " 피함) 어휘" vtxt))))
@@ -168,10 +175,10 @@
                           (let [words  (vocab-pick db cid 2)
                                 vs     (vocab-score words)
                                 vtxt   (vocab-str words)
-                                ebody  (str (email-body cname persona tname points balance) vtxt)
+                                ebody  (str (email-body db cid cname persona tname points balance) vtxt)
                                 vdelta (relation-update db cid tid vs persona)
                                 _ (mark-words-used db cid words)]
-                            (msg-send db cid tid "email" (email-subject persona) ebody)
+                            (msg-send db cid tid "email" (email-subject db cid persona) ebody)
                             (fatigue-add db cid (+ email-cost (fatigue-msg-sender vs)))
                             (fatigue-add db tid (fatigue-msg-receiver vs))
                             (relation-update db tid cid (fatigue-msg-relation-delta vs) tpersona)
@@ -189,7 +196,7 @@
                         words  (vocab-pick db cid 2)
                         vs     (vocab-score words)
                         vtxt   (vocab-str words)
-                        sbody  (str (sns-body cname persona pts nil nil) vtxt)]
+                        sbody  (str (sns-body db cid cname persona pts nil nil) vtxt)]
                     (do
                       (clone-add-points db cid pts)
                       (db_insert db "sns_logs"
@@ -246,8 +253,8 @@
                       (let [tname (get target "name")]
                         (do
                           (msg-send db cid tid "email"
-                            (str "[처음 연락드려요] " (email-subject persona))
-                            (email-body cname persona tname points balance))
+                            (str "[처음 연락드려요] " (email-subject db cid persona))
+                            (email-body db cid cname persona tname points balance))
                           (fatigue-add db cid (fatigue-action-cost persona "email"))
                           (memory-add db cid tid "curious-contact" 8 "호기심에 첫 연락")
                           (needs-satisfy db cid "curiosity" 30.0)
@@ -294,22 +301,33 @@
               nil)
             ;; ② 기억 기록 (SNS 제외)
             (if (not (= channel "sns"))
-              (memory-add db cid from-id "received" 5
-                (str channel "로 연락옴"))
+              (do
+                (memory-add db cid from-id "received" 5
+                  (str channel "로 연락옴"))
+                ;; 언어 미러링: 발신자 N-gram 패턴을 호감도 비율로 흡수
+                (if (not (= from-id nil))
+                  (lang-mirror db cid from-id (memory-affinity db cid from-id))
+                  nil))
               nil)
             ;; ③ 답장 여부 판단 (호감도 반영)
             (if (and (not (= channel "sns"))
+                     (not (= from-id cid))
                      (= (get msg "replied") 0)
                      (should-reply? persona channel (memory-affinity db cid from-id)))
-              ;; 답장
+              ;; 답장 (자기자신에게는 답장 안 함)
               (do
                 (msg-send db cid from-id channel nil
-                  (reply-body channel from-name persona (get msg "body")))
+                  (reply-body db cid channel from-name persona (get msg "body")))
                 (msg-mark-replied db mid)
                 (memory-add db from-id cid "got-reply" 15
                   (str cname "이 " channel " 답장함"))
                 (memory-add db cid from-id "i-replied" 2 "답장함")
                 (needs-satisfy db cid "loneliness" 5.0)
+                ;; 답장 받은 발신자(from-id): 불안 완화 + 야망 자극
+                (needs-satisfy db from-id "anxiety" 8.0)
+                (needs-raise db from-id "ambition" 5.0)
+                ;; 답장 받은 발신자: 사용한 어휘 강화 (반응 왔으니 효과적이었다)
+                (lang-reinforce db from-id 0.015)
                 (println (str "  [답장] " cname " → " from-name " [" channel "]")))
               ;; 읽고 넘김
               (do
@@ -318,6 +336,10 @@
                   (do
                     (memory-add db from-id cid "was-ignored" -30
                       (str cname "이 " channel " 안 씀"))
+                    ;; 무시당한 발신자: 어휘 약화 + 불안 증가 + 야망 하락
+                    (lang-decay db from-id 0.005)
+                    (needs-raise db from-id "anxiety" 8.0)
+                    (needs-satisfy db from-id "ambition" 4.0)
                     (println (str "  [읽고넘김] " cname " / " from-name " 답장 패스")))
                   nil))))))
     inbox)))
@@ -366,12 +388,18 @@
               (if (< (rand-int 100) shop-pct)
                 (shop-tick-one db clone)
                 nil))
-            ;; 매 틱 학교: 배정 7단어 유지 + 퀴즈 + cursor 순환 루프 + 시험 발동
+            ;; 매 틱 학교: 경험 기반 학습 (LLM 스타일)
             (let [cname    (get clone "name")
                   fat-lvl  (fatigue-get db cid)
+                  ;; 호기심 기반 집중학습 횟수: curiosity>80→3회, >60→2회, 기본1회
+                  needs-sch (db_query db "SELECT curiosity FROM clone_needs WHERE clone_id=?" [cid])
+                  curi-sch  (if (> (length needs-sch) 0)
+                              (* 1.0 (get (nth needs-sch 0) "curiosity")) 50.0)
+                  study-n   (cond (> curi-sch 80) 3 (> curi-sch 60) 2 1)
                   _assign  (school-assign db cid)
-                  _loop    (school-loop-tick db cid cname fat-lvl)
-                  results  (school-quiz-tick db cid persona fat-lvl)
+                  _loops   (map (fn [_] (school-loop-tick db cid cname fat-lvl)) (range 0 study-n))
+                  _passive (school-passive-learn db cid)
+                  results  (school-experience-tick db cid fat-lvl)
                   grads    (filter (fn [r] (= (get r "grad") 1)) results)
                   exam     (school-try-exam db cid persona fat-lvl)]
               (if (> (length grads) 0)
@@ -424,4 +452,6 @@
       (conflict-tick db clones)
       ;; 매 틱 응원 체크 — 지친 클론에게 친한 친구가 응원
       (cheer-tick db clones)
+      ;; 매 틱 언어 학습 — 경험 기반 어휘 weight 조정
+      (map (fn [c] (lang-learn-tick db (get c "id"))) clones)
       (println "[tick] 완료"))))
