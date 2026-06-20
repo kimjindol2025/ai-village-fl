@@ -24,6 +24,12 @@
           has2  (filter (fn [c] (= (get c "name") "fun")) cols2)]
       (if (= (length has2) 0)
         (db_create db "ALTER TABLE clone_needs ADD COLUMN fun REAL NOT NULL DEFAULT 50.0")
+        nil))
+    ;; hunger(배고픔) 컬럼 추가
+    (let [cols3 (db_query db "PRAGMA table_info(clone_needs)" [])
+          has3  (filter (fn [c] (= (get c "name") "hunger")) cols3)]
+      (if (= (length has3) 0)
+        (db_create db "ALTER TABLE clone_needs ADD COLUMN hunger REAL NOT NULL DEFAULT 0.0")
         nil))))
 
 (defn needs-init [db clone-id]
@@ -38,6 +44,7 @@
         "curiosity"  40.0
         "rest"       0.0
         "fun"        50.0
+        "hunger"     0.0
         "updated_at" (now_iso)
       })
       nil)))
@@ -191,6 +198,35 @@
     (if is-top gain loss)))
 
 ;; ── 욕구 틱 ──────────────────────────────────────────
+;; 배고픔 증가 속도 (30틱 = 1끼니 간격, 100틱마다 끼니)
+;; 끼니를 안 먹으면 100틱 안에 hunger 100 도달
+(defn hunger-rate [personality]
+  (cond
+    (= personality "EXPLORER")     1.2   ;; 활동적 → 빨리 배고파짐
+    (= personality "LEADER")       1.1
+    (= personality "CREATOR")      1.0
+    (= personality "COMMUNICATOR") 1.0
+    (= personality "ANALYZER")     0.9
+    (= personality "INTEGRATOR")   0.9
+    (= personality "RESEARCHER")   0.8   ;; 집중하면 배고픔 잊음
+    (= personality "GUARDIAN")     0.7   ;; 참을성 강함
+    1.0))
+
+;; 배고픔 부작용 (hunger 높으면 불안 증가, 야망 감소)
+(defn hunger-side-effects [db clone-id hunger-val personality]
+  (if (> hunger-val 80.0)
+    (do
+      ;; 극도로 배고픔 → 불안 급증, 야망/집중력 저하
+      (needs-raise db clone-id "anxiety"    4.0)
+      (needs-satisfy db clone-id "curiosity" 2.0)
+      nil)
+    (if (> hunger-val 60.0)
+      (do
+        ;; 배고픔 → 불안 소폭 증가
+        (needs-raise db clone-id "anxiety" 1.5)
+        nil)
+      nil)))
+
 (defn needs-tick [db clone-id personality balance rank total]
   (let [needs  (needs-get db clone-id)
         lon    (if (= needs nil) 50.0 (* 1.0 (get needs "loneliness")))
@@ -199,33 +235,35 @@
         cur    (if (= needs nil) 40.0 (* 1.0 (get needs "curiosity")))
         rst    (if (= needs nil)  0.0 (* 1.0 (get needs "rest")))
         fun    (if (= needs nil) 50.0 (* 1.0 (get needs "fun")))
+        hgr    (if (= needs nil)  0.0 (* 1.0 (get needs "hunger")))
         fat    (fatigue-get db clone-id)
         rest-delta (if (> fat 40.0)
                      (* (rest-sensitivity personality) (- fat 40.0) 0.15)
                      -3.0)
-        ;; fun 자연 감쇠: 소비 만족도는 시간이 지나면 줄어듦 (소비 욕구 재발생)
         fun-decay (cond
-                    (= personality "COMMUNICATOR") -1.5   ;; 자극 추구형 — 빨리 지겨워함
+                    (= personality "COMMUNICATOR") -1.5
                     (= personality "EXPLORER")     -1.2
                     (= personality "CREATOR")      -1.0
                     (= personality "LEADER")       -0.8
                     (= personality "INTEGRATOR")   -0.6
                     (= personality "ANALYZER")     -0.5
                     (= personality "RESEARCHER")   -0.4
-                    (= personality "GUARDIAN")     -0.3   ;; 절약형 — 만족 오래 지속
-                    -0.6)]
-    (db_update db "clone_needs"
-      {"loneliness" (clamp100 (+ lon (lon-rate personality)))
-       ;; 불안: 이전 +8/-2(balance<200 기준) → 성격별 임계값 + ±3 완만한 변화
-       "anxiety"    (clamp100 (+ anx (anx-delta personality balance)))
-       ;; 야망: 이전 +5/-1 단순 → 성격별 gain/loss 분리
-       "ambition"   (clamp100 (+ amb (amb-delta personality rank total)))
-       ;; 호기심: 이전 무조건 +2 → 성격별 완만한 성장 (이벤트로 needs-satisfy -30)
-       "curiosity"  (clamp100 (+ cur (cur-rate personality)))
-       "rest"       (clamp100 (+ rst rest-delta))
-       "fun"        (clamp100 (+ fun fun-decay))
-       "updated_at" (now_iso)}
-      {"clone_id" clone-id})))
+                    (= personality "GUARDIAN")     -0.3
+                    -0.6)
+        new-hunger (clamp100 (+ hgr (hunger-rate personality)))]
+    (do
+      (db_update db "clone_needs"
+        {"loneliness" (clamp100 (+ lon (lon-rate personality)))
+         "anxiety"    (clamp100 (+ anx (anx-delta personality balance)))
+         "ambition"   (clamp100 (+ amb (amb-delta personality rank total)))
+         "curiosity"  (clamp100 (+ cur (cur-rate personality)))
+         "rest"       (clamp100 (+ rst rest-delta))
+         "fun"        (clamp100 (+ fun fun-decay))
+         "hunger"     new-hunger
+         "updated_at" (now_iso)}
+        {"clone_id" clone-id})
+      ;; 배고픔 부작용 처리
+      (hunger-side-effects db clone-id new-hunger personality))))
 
 ;; ── 욕구 만족 ─────────────────────────────────────────
 ;; ── 욕구 증가 (이벤트 기반) ───────────────────────────
@@ -243,6 +281,7 @@
               (= need-key "curiosity")  {"curiosity"  new-val "updated_at" ts}
               (= need-key "rest")       {"rest"       new-val "updated_at" ts}
               (= need-key "fun")        {"fun"        new-val "updated_at" ts}
+              (= need-key "hunger")     {"hunger"     new-val "updated_at" ts}
               {"updated_at" ts})]
         (db_update db "clone_needs" upd {"clone_id" clone-id})))))
 
@@ -261,6 +300,7 @@
               (= need-key "curiosity")  {"curiosity"  new-val "updated_at" ts}
               (= need-key "rest")       {"rest"       new-val "updated_at" ts}
               (= need-key "fun")        {"fun"        new-val "updated_at" ts}
+              (= need-key "hunger")     {"hunger"     new-val "updated_at" ts}
               {"updated_at" ts})]
         (db_update db "clone_needs" upd {"clone_id" clone-id})))))
 

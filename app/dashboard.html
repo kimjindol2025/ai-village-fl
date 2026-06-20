@@ -103,6 +103,38 @@
   .points-bar { height: 3px; background: var(--border); border-radius: 2px; margin-top: 8px; }
   .points-fill { height: 100%; border-radius: 2px; background: linear-gradient(90deg, #6366f1, #8b5cf6); }
 
+  /* 클론 카드 — 욕구 미니바 */
+  .clone-needs { display:grid; grid-template-columns:repeat(7,1fr); gap:3px; margin-top:8px; }
+  .cn-col { display:flex; flex-direction:column; align-items:center; gap:2px; }
+  .cn-label { font-size:8px; color:#4b5563; letter-spacing:-.02em; }
+  .cn-bar-bg { width:100%; height:4px; background:#1e2235; border-radius:2px; overflow:hidden; }
+  .cn-bar-fill { height:100%; border-radius:2px; }
+  .cn-val { font-size:8px; color:#64748b; }
+  /* 클론 카드 — 식사 뱃지 */
+  .clone-meals { display:flex; gap:4px; margin-top:6px; }
+  .meal-chip { font-size:9px; padding:1px 5px; border-radius:3px; font-weight:600; }
+  .meal-done { background:#14532d; color:#86efac; }
+  .meal-miss { background:#1e293b; color:#475569; }
+
+  /* 욕구 히트맵 */
+  .hm-grid { display:grid; grid-template-columns:auto repeat(7,1fr); gap:3px; font-size:10px; }
+  .hm-head { color:#64748b; text-align:center; padding:2px 0; font-weight:700; font-size:9px; }
+  .hm-name { color:#94a3b8; text-align:right; padding-right:6px; white-space:nowrap; font-size:11px; line-height:22px; }
+  .hm-cell { height:22px; border-radius:3px; display:flex; align-items:center; justify-content:center;
+             font-size:10px; font-weight:700; cursor:default; }
+
+  /* 식사 테이블 */
+  .food-table { width:100%; border-collapse:collapse; font-size:12px; }
+  .food-table th { color:#64748b; font-size:10px; font-weight:600; text-align:left;
+                   padding:4px 8px; border-bottom:1px solid #1e2235; }
+  .food-table td { padding:5px 8px; border-bottom:1px solid #111827; }
+  .food-table tr:last-child td { border-bottom:none; }
+  .food-tier-p { background:#451a03; color:#fb923c; border-radius:3px; padding:1px 4px; font-size:9px; font-weight:700; }
+  .food-tier-s { background:#1e293b; color:#7dd3fc; border-radius:3px; padding:1px 4px; font-size:9px; font-weight:700; }
+  .food-tier-c { background:#0f2412; color:#86efac; border-radius:3px; padding:1px 4px; font-size:9px; font-weight:700; }
+  .food-spent-bar { height:3px; background:#1e2235; border-radius:2px; margin-top:2px; overflow:hidden; }
+  .food-spent-fill { height:100%; border-radius:2px; background:linear-gradient(90deg,#f59e0b,#ef4444); }
+
   /* 퍼소나 색상 */
   .p-GUARDIAN     { background: #064e3b; color: #6ee7b7; }
   .p-LEADER       { background: #7c2d12; color: #fb923c; }
@@ -609,6 +641,22 @@
     </div>
   </div>
 
+  <!-- 욕구 히트맵 -->
+  <div class="section">
+    <div class="section-title">🧠 욕구 히트맵 <span class="cnt" id="hm-tick">–</span></div>
+    <div class="section-body">
+      <div id="needs-heatmap"></div>
+    </div>
+  </div>
+
+  <!-- 식사 현황 -->
+  <div class="section">
+    <div class="section-title">🍽️ 오늘의 식사 <span class="cnt" id="food-cnt">–</span></div>
+    <div class="section-body">
+      <div id="food-panel"></div>
+    </div>
+  </div>
+
   <!-- 피로도 -->
   <div class="section">
     <div class="section-title">😴 피로도 (10분/5회→+40%, 10회→+60%)</div>
@@ -1036,23 +1084,70 @@ async function loadNetwork() {
   applyDynStyles(document.getElementById('net-hubs'));
 }
 
+// ── 욕구 색상 헬퍼 ────────────────────────────────────
+const NEEDS_COLORS = {
+  loneliness: '#8b5cf6', anxiety: '#ef4444', ambition: '#f59e0b',
+  curiosity: '#3b82f6', fun: '#ec4899', rest: '#10b981', hunger: '#f97316'
+};
+const NEEDS_LABEL_SHORT = {
+  loneliness:'외로움', anxiety:'불안', ambition:'야망',
+  curiosity:'호기심', fun:'즐거움', rest:'휴식', hunger:'배고픔'
+};
+// 수치에 따라 셀 배경색 (히트맵용)
+function hmCellColor(key, val) {
+  const v = Math.min(100, Math.max(0, val||0));
+  const c = NEEDS_COLORS[key] || '#64748b';
+  // 주의 욕구(불안,외로움,휴식)는 높을수록 빨강 계열, 나머지는 색 강도
+  const alpha = v / 100;
+  return `${c}${Math.round(alpha * 220 + 35).toString(16).padStart(2,'0')}`;
+}
+
 // ── 클론 카드 ─────────────────────────────────────────
 async function loadClones() {
-  const [sr, wr] = await Promise.all([
+  const [sr, wr, nr, fr] = await Promise.all([
     fetch(API + '/status').then(r=>r.json()),
     fetch(API + '/work').then(r=>r.json()).catch(()=>({jobs:[]})),
+    fetch(API + '/needs').then(r=>r.json()).catch(()=>({needs:[]})),
+    fetch(API + '/food/today').then(r=>r.json()).catch(()=>[]),
   ]);
   const clones = sr.clones || [];
   const jobMap = {};
   (wr.jobs||[]).forEach(j => { jobMap[j.clone_id] = j; });
+  const needsMap = {};
+  (nr.needs||[]).forEach(n => { needsMap[n.clone_id] = n; });
+  const mealsMap = {};
+  (Array.isArray(fr)?fr:[]).forEach(f => {
+    if (!mealsMap[f.clone_id]) mealsMap[f.clone_id] = {};
+    mealsMap[f.clone_id][f.meal_type] = f.menu_name;
+  });
 
   document.getElementById('clone-cnt').textContent = clones.length;
   const maxPts = Math.max(...clones.map(c=>c.points||0), 1);
+  const NEED_KEYS = ['loneliness','anxiety','ambition','curiosity','fun','rest','hunger'];
   document.getElementById('clone-grid').innerHTML = clones.map(c => {
     const pct = Math.round((c.points / maxPts) * 100);
     const job = jobMap[c.id];
     const wh  = job ? Math.round((job.work_hours||0) * 10) / 10 : 0;
     const wpct= job ? Math.min(100, Math.round((wh/8)*100)) : 0;
+    const n   = needsMap[c.id] || {};
+    const meals = mealsMap[c.id] || {};
+    const needsHtml = NEED_KEYS.map(k => {
+      const v = Math.round(n[k]||0);
+      const col = NEEDS_COLORS[k];
+      return `<div class="cn-col">
+        <div class="cn-label">${NEEDS_LABEL_SHORT[k][0]}</div>
+        <div class="cn-bar-bg"><div class="cn-bar-fill" style="width:${v}%;background:${col}"></div></div>
+        <div class="cn-val">${v}</div>
+      </div>`;
+    }).join('');
+    const mealChips = [
+      {key:'breakfast',icon:'🍳',label:'아침'},
+      {key:'lunch',   icon:'🍱',label:'점심'},
+      {key:'dinner',  icon:'🍜',label:'저녁'},
+    ].map(m => meals[m.key]
+      ? `<span class="meal-chip meal-done">${m.icon} ${meals[m.key].split(' ')[0]}</span>`
+      : `<span class="meal-chip meal-miss">${m.icon} ${m.label}</span>`
+    ).join('');
     return `<div class="clone-card" data-clone-id="${c.id}">
       <div class="clone-top">
         <span class="persona-badge p-${c.personality}">${PERSONA_SHORT[c.personality]||c.personality}</span>
@@ -1066,9 +1161,81 @@ async function loadClones() {
       <div class="points-bar"><div class="points-fill" data-w="${pct}"></div></div>
       ${job ? `<div class="work-bar-wrap"><div class="work-bar-fill" data-w="${wpct}"></div></div>
       <div class="work-h">${wh}h / 8h ${job.total_earned>0?'· 총 '+fmtNum(job.total_earned)+'원':''}</div>` : ''}
+      <div class="clone-needs">${needsHtml}</div>
+      <div class="clone-meals">${mealChips}</div>
     </div>`;
   }).join('');
   applyDynStyles(document.getElementById('clone-grid'));
+}
+
+// ── 욕구 히트맵 ──────────────────────────────────────
+async function loadNeedsHeatmap() {
+  const r = await fetch(API + '/needs').then(r=>r.json()).catch(()=>({needs:[]}));
+  const needs = r.needs || [];
+  if (!needs.length) { document.getElementById('needs-heatmap').innerHTML = '<div style="color:#4b5563;font-size:12px">데이터 없음</div>'; return; }
+  const KEYS = ['loneliness','anxiety','ambition','curiosity','fun','rest','hunger'];
+  const HEADS = ['외로움','불안','야망','호기심','즐거움','휴식','배고픔'];
+  let html = '<div class="hm-grid">';
+  // 헤더
+  html += '<div></div>';
+  HEADS.forEach(h => { html += `<div class="hm-head">${h}</div>`; });
+  // 각 클론 행
+  needs.forEach(n => {
+    html += `<div class="hm-name">${(n.name||'').replace('클론_','')}</div>`;
+    KEYS.forEach(k => {
+      const v = Math.round(n[k]||0);
+      const bg = hmCellColor(k, v);
+      const textCol = v > 50 ? '#fff' : '#64748b';
+      html += `<div class="hm-cell" style="background:${bg};color:${textCol}" title="${NEEDS_LABEL_SHORT[k]} ${v}">${v}</div>`;
+    });
+  });
+  html += '</div>';
+  document.getElementById('needs-heatmap').innerHTML = html;
+  document.getElementById('hm-tick').textContent = `${needs.length}명`;
+}
+
+// ── 식사 현황 ─────────────────────────────────────────
+async function loadFood() {
+  const logs = await fetch(API + '/food/today').then(r=>r.json()).catch(()=>[]);
+  if (!Array.isArray(logs) || !logs.length) {
+    document.getElementById('food-panel').innerHTML = '<div style="color:#4b5563;font-size:12px">아직 식사 기록 없음</div>';
+    return;
+  }
+  // clone별 집계
+  const byClone = {};
+  logs.forEach(f => {
+    if (!byClone[f.clone_id]) byClone[f.clone_id] = {name:f.clone_name,persona:f.personality,meals:{},total:0};
+    byClone[f.clone_id].meals[f.meal_type] = {menu:f.menu_name, price:f.price};
+    byClone[f.clone_id].total += f.price;
+  });
+  const rows = Object.values(byClone).sort((a,b) => b.total - a.total);
+  const maxTotal = Math.max(...rows.map(r=>r.total), 1);
+  document.getElementById('food-cnt').textContent = `${logs.length}건`;
+
+  const MEAL_ORDER = ['breakfast','lunch','dinner'];
+  const MEAL_ICON  = {breakfast:'🍳',lunch:'🍱',dinner:'🍜'};
+  const tierClass  = p => p >= 1000 ? 'food-tier-p' : p >= 500 ? 'food-tier-s' : 'food-tier-c';
+  const tierLabel  = p => p >= 1000 ? '💎' : p >= 500 ? '🥩' : '🍜';
+
+  let html = `<table class="food-table">
+    <thead><tr>
+      <th>클론</th><th>🍳 아침</th><th>🍱 점심</th><th>🍜 저녁</th><th>지출</th>
+    </tr></thead><tbody>`;
+  rows.forEach(r => {
+    const mCells = MEAL_ORDER.map(m => {
+      const meal = r.meals[m];
+      if (!meal) return `<td style="color:#374151">–</td>`;
+      return `<td><span class="${tierClass(meal.price)}">${tierLabel(meal.price)}</span> ${meal.menu}</td>`;
+    }).join('');
+    const spentPct = Math.round((r.total/maxTotal)*100);
+    html += `<tr>
+      <td><span class="persona-badge p-${r.persona} badge-sm3">${PERSONA_SHORT[r.persona]||''}</span> ${(r.name||'').replace('클론_','')}</td>
+      ${mCells}
+      <td><div>${fmtNum(r.total)}원</div><div class="food-spent-bar"><div class="food-spent-fill" style="width:${spentPct}%"></div></div></td>
+    </tr>`;
+  });
+  html += '</tbody></table>';
+  document.getElementById('food-panel').innerHTML = html;
 }
 
 // ── 직업 현황 ─────────────────────────────────────────
@@ -1989,6 +2156,8 @@ async function refreshAll() {
     loadLeaderboard(),
     loadComms(),
     loadFatigue(),
+    loadNeedsHeatmap(),
+    loadFood(),
     loadIdentity(),
     loadInboxActivity(),
     loadSnsLog(),

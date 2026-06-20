@@ -125,9 +125,10 @@
             "tick_day"  tick-day
             "eaten_at"  (now_iso)
           })
-          ;; 식사 효과: 배부름 → 불안 소폭 감소, 활력 회복
-          (needs-satisfy db cid "anxiety" 3.0)
-          (needs-satisfy db cid "rest"    4.0)
+          ;; 식사 효과: 배부름 → 배고픔 리셋, 불안 소폭 감소, 활력 회복
+          (needs-satisfy db cid "hunger"  90.0)  ;; 배고픔 → 거의 0으로
+          (needs-satisfy db cid "anxiety"  3.0)
+          (needs-satisfy db cid "rest"     4.0)
           ;; 비싼 밥 → fun 증가, 싼 밥 → fun 약간 증가
           (needs-raise   db cid "fun" (cond (= real-tier "premium") 15.0 (= real-tier "standard") 8.0 3.0))
           ;; 잔고 부족으로 하향 → 불안 추가
