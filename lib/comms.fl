@@ -1,4 +1,4 @@
-;; comms.fl — 3채널 통신 행동 로직
+;; comms.fl — 상황 기반 통신 (grammar.fl 위임)
 
 ;; ── 성격별 채널 성향 ──────────────────────────────────
 (defn comms-config [personality]
@@ -13,77 +13,156 @@
     (= personality "INTEGRATOR")   {"phone-prob" 50 "sns-prob" 60 "email-prob" 60 "reply-rate" 55}
     {"phone-prob" 30 "sns-prob" 40 "email-prob" 40 "reply-rate" 40}))
 
-;; ── 전화 메시지 템플릿 (짧고 즉각적) ──────────────────
-(defn phone-body [from-persona to-name points]
-  (let [r (rand-int 6)]
+;; ── 어휘 수준 체크 ────────────────────────────────────
+(defn vocab-level [db cid]
+  (let [n20 (vocab-fn-count db cid "WORK_REPORT")
+        n12 (+ (vocab-fn-count db cid "THANKS")
+               (vocab-fn-count db cid "PRAISE")
+               (vocab-fn-count db cid "GREETING"))
+        n11 (+ (vocab-fn-count db cid "WORK_ACTION")
+               (vocab-fn-count db cid "WORK_OBJECT"))
+        n10 (vocab-fn-count db cid "LETTER")]
     (cond
-      (= r 0) (str to-name "야 지금 뭐해? 포인트 " points "점인데 나랑 비교해봐")
-      (= r 1) (str to-name " 방금 봤어? 나 대박났다")
-      (= r 2) (str "야 " to-name " 빨리 SNS 올려봐 같이하자")
-      (= r 3) (str to-name " 잠깐만, 지금 통화 돼?")
-      (= r 4) (str "나 " to-name "한테 물어볼 게 있어, 급해")
-      (str to-name " 나야 나. 지금 어디야?"))))
+      (> n20 0) 20
+      (> n12 0) 12
+      (> n11 0) 11
+      (> n10 0) 10
+      true 0)))
 
-;; ── SNS 포스트 템플릿 (자랑, 전체공개) ────────────────
-(defn sns-body [from-name from-persona points balance last-shop]
-  (let [r (rand-int 6)]
+;; ── 전화 메시지 ──────────────────────────────────────
+(defn phone-body [db cid persona to-name points]
+  (let [lv     (vocab-level db cid)
+        intent (comms-intent db cid)]
     (cond
-      (= r 0) (str "오늘 포인트 " points "점 달성!! 열심히 활동한 보람이 있네 😎 #" from-persona)
-      (= r 1) (str "잔고 " (floor balance) "원 돌파~~ 절약의 신 등극 🏆 #마을생활")
-      (= r 2) (str from-name "의 오늘 하루: SNS 열심히 하고 포인트 쌓는 중 ✌️ #" from-persona " #마을")
-      (= r 3) (if (= last-shop nil)
-                 (str "오늘도 열심히! 포인트 " points "점 현황 공개 📊")
-                 (str (get last-shop "item") " 구매 완료~ " (get last-shop "place") " 다녀왔어요 🛍️"))
-      (= r 4) (str "여러분 저 " from-persona " 성격인데 맞나요? ㅎㅎ 포인트는 " points "점이에요")
-      (str "좋은 아침! 오늘도 마을 화이팅 🌟 현재 잔고 " (floor balance) "원"))))
+      (>= lv 11) (build-short-message db cid to-name intent persona)
+      (= lv 10)
+        (let [ws (vocab-by-fn db cid "LETTER" 3)
+              w0 (if (> (length ws) 0) (get (nth ws 0) "w") "")
+              w1 (if (> (length ws) 1) (get (nth ws 1) "w") "")
+              w2 (if (> (length ws) 2) (get (nth ws 2) "w") "")]
+          (str to-name " " w0 " " w1 " " w2))
+      true "...")))
 
-;; ── 이메일 템플릿 (구체적이고 긴 내용) ───────────────
-(defn email-subject [from-persona]
-  (let [r (rand-int 5)]
+;; 성격별 이메일 opener/closer
+(defn email-opener [persona to-name]
+  (cond
+    (= persona "GUARDIAN")     (str to-name "님,\n\n")
+    (= persona "LEADER")       (str to-name "에게.\n\n")
+    (= persona "ANALYZER")     (str to-name "님께.\n\n")
+    (= persona "RESEARCHER")   (str to-name "님,\n\n")
+    (= persona "EXPLORER")     (str to-name " 보세요!\n\n")
+    (= persona "CREATOR")      (str to-name " 보세요.\n\n")
+    (= persona "COMMUNICATOR") (str "안녕하세요, " to-name "님.\n\n")
+    (= persona "INTEGRATOR")   (str to-name "님께.\n\n")
+    true                       (str to-name "님,\n\n")))
+
+(defn email-closer [persona from-name]
+  (cond
+    (= persona "GUARDIAN")     from-name
+    (= persona "LEADER")       (str from-name " 드림")
+    (= persona "ANALYZER")     (str "- " from-name)
+    (= persona "RESEARCHER")   (str "보내는 이: " from-name)
+    (= persona "EXPLORER")     (str from-name "!")
+    (= persona "CREATOR")      (str "✉ " from-name)
+    (= persona "COMMUNICATOR") (str from-name " 드림")
+    (= persona "INTEGRATOR")   (str "- " from-name)
+    true from-name))
+
+;; ── 이메일 본문 ──────────────────────────────────────
+(defn email-body [db cid from-name persona to-name points balance]
+  (let [lv     (vocab-level db cid)
+        intent (comms-intent db cid)
+        opener (email-opener persona to-name)
+        closer (email-closer persona from-name)]
     (cond
-      (= from-persona "RESEARCHER")  (cond (= r 0) "최근 마을 경제 분석 결과 공유" (= r 1) "연구 진행 상황 업데이트" "데이터 공유 요청")
-      (= from-persona "ANALYZER")    (cond (= r 0) "이번 달 포인트 통계 분석" (= r 1) "효율적인 SNS 전략 제안" "활동 패턴 보고서")
-      (= from-persona "LEADER")      (cond (= r 0) "마을 발전 제안" (= r 1) "같이 프로젝트 해볼래?" "이번 주 목표 공유")
-      (= from-persona "CREATOR")     (cond (= r 0) "새 창작물 완성했어요!" (= r 1) "협업 제안드립니다" "아이디어 공유")
-      (= from-persona "GUARDIAN")    (cond (= r 0) "마을 안전 관련 공지" (= r 1) "중요한 사항 전달" "조심해야 할 것들")
-      (= from-persona "EXPLORER")    (cond (= r 0) "오늘 탐험 후기!" (= r 1) "새로운 장소 발견" "모험 같이 가실분?")
-      (= from-persona "COMMUNICATOR") (cond (= r 0) "안녕! 요즘 어때?" (= r 1) "오늘 있었던 일 공유" "우리 더 자주 연락하자")
-      (cond (= r 0) "안녕하세요" (= r 1) "근황 공유" "연락드립니다"))))
+      (>= lv 11)
+        (str opener (build-message db cid to-name intent persona) "\n\n" closer)
+      (= lv 10)
+        (let [ws (vocab-by-fn db cid "LETTER" 5)
+              w0 (if (> (length ws) 0) (get (nth ws 0) "w") "")
+              w1 (if (> (length ws) 1) (get (nth ws 1) "w") "")
+              w2 (if (> (length ws) 2) (get (nth ws 2) "w") "")]
+          (str to-name " " w0 " " w1 " " w2))
+      true (str to-name " ..."))))
 
-(defn email-body [from-name from-persona to-name points balance]
-  (let [r (rand-int 4)]
+;; ── 이메일 제목 ──────────────────────────────────────
+(defn email-subject [db cid persona]
+  (let [wa (vocab-by-fn db cid "WORK_ACTION" 1)
+        wo (vocab-by-fn db cid "WORK_OBJECT" 1)
+        a  (if (> (length wa) 0) (get (nth wa 0) "w") "")
+        o  (if (> (length wo) 0) (get (nth wo 0) "w") "")]
+    (if (not (= a "")) (str a " " o) "연락드립니다")))
+
+;; ── SNS 포스트 ───────────────────────────────────────
+(defn sns-body [db cid from-name persona points balance last-shop]
+  (let [lv     (vocab-level db cid)
+        intent (if (>= lv 12) (comms-intent db cid) "WORK")]
     (cond
-      (= from-persona "RESEARCHER")
-        (str to-name "님, 안녕하세요.\n\n"
-             "최근 마을 경제 데이터를 분석해봤는데 흥미로운 패턴이 발견됐습니다.\n"
-             "현재 제 포인트는 " points "점, 잔고는 " (floor balance) "원입니다.\n\n"
-             "SNS 활동량과 포인트 적립 사이의 상관관계를 연구 중인데,\n"
-             "혹시 " to-name "님의 데이터도 공유해주실 수 있을까요?\n\n"
-             "감사합니다.\n" from-name " 드림")
-      (= from-persona "LEADER")
-        (str to-name "에게,\n\n"
-             "우리 마을이 더 발전하려면 체계적인 전략이 필요합니다.\n"
-             "나는 현재 " points "포인트를 달성했고 앞으로 더 늘릴 계획입니다.\n\n"
-             "같이 팀을 만들어서 공동 목표를 세워보는 건 어떨까요?\n"
-             "관심 있으면 빠른 답장 부탁합니다.\n\n" from-name)
-      (= from-persona "COMMUNICATOR")
-        (str "안녕 " to-name "~!\n\n"
-             "요즘 어떻게 지내? 나는 완전 바빠ㅎㅎ\n"
-             "포인트가 " points "점이 됐는데 진짜 SNS 열심히 한 보람이 있어!\n\n"
-             "잔고도 " (floor balance) "원이나 됐어. 같이 상점 가지 않을래?\n"
-             "요즘 " to-name "이 어떻게 지내는지 궁금해서 이메일 보냈어.\n\n"
-             "빨리 답장해줘! " from-name "이가")
-      (str to-name "님께,\n\n"
-           "안녕하세요, " from-name "입니다.\n"
-           "마을 생활은 잘 되고 계신가요?\n\n"
-           "저는 현재 포인트 " points "점, 잔고 " (floor balance) "원으로\n"
-           "열심히 활동 중입니다.\n\n"
-           "앞으로도 잘 부탁드립니다.\n" from-name " 올림"))))
+      (>= lv 11)
+        (str from-name ": " (build-short-message db cid "" intent persona))
+      (= lv 10)
+        (let [ws (vocab-by-fn db cid "LETTER" 4)
+              w0 (if (> (length ws) 0) (get (nth ws 0) "w") "")
+              w1 (if (> (length ws) 1) (get (nth ws 1) "w") "")
+              w2 (if (> (length ws) 2) (get (nth ws 2) "w") "")
+              w3 (if (> (length ws) 3) (get (nth ws 3) "w") "")]
+          (str from-name " " w0 " " w1 " " w2 " " w3 "..."))
+      true (str from-name " ..."))))
 
-;; ── 수신 메시지에 답장 결정 (호감도 반영) ──────────────
+;; ── 답장 ─────────────────────────────────────────────
+(defn reply-body [db cid channel from-name to-persona original-body]
+  (let [lv          (vocab-level db cid)
+        ;; 수신 메시지 분석 → 반응 의도 결합
+        incoming    (parse-incoming-msg original-body)
+        base-intent (if (>= lv 11) (comms-intent db cid) "SOCIAL")
+        intent      (reactive-intent incoming base-intent)
+        my-rows     (db_query db "SELECT personality FROM clones WHERE id=?" [cid])
+        my-persona  (if (> (length my-rows) 0) (get (nth my-rows 0) "personality") "GUARDIAN")
+        aff         (affinity-get db cid from-name)
+        reg         (speech-register aff)
+        ;; 수신 의도 기반 반응 prefix
+        react-pfx   (reactive-prefix incoming reg)]
+    (cond
+      (= channel "phone")
+        (cond
+          (>= lv 11)
+            (let [core (build-short-message db cid from-name intent my-persona)]
+              (if (not (= react-pfx "")) (str react-pfx core) core))
+          (= lv 10)
+            (let [ws (vocab-by-fn db cid "LETTER" 2)
+                  w0 (fn-pick ws)
+                  w1 (if (> (length ws) 1) (get (nth ws 1) "w") "")]
+              (str react-pfx w0 " " w1))
+          true (str react-pfx "..."))
+      (= channel "email")
+        (cond
+          (>= lv 11)
+            (let [reply-opener (email-opener my-persona from-name)
+                  reply-close  (cond
+                    (= my-persona "GUARDIAN")     "확인했습니다."
+                    (= my-persona "LEADER")       "알겠습니다!"
+                    (= my-persona "ANALYZER")     "검토 후 연락드리겠습니다."
+                    (= my-persona "RESEARCHER")   "참고하겠습니다."
+                    (= my-persona "EXPLORER")     "오케이!"
+                    (= my-persona "CREATOR")      "잘 읽었어요~"
+                    (= my-persona "COMMUNICATOR") "빨리 답장드렸어요 ㅎㅎ"
+                    (= my-persona "INTEGRATOR")   "잘 받았습니다."
+                    true "확인했습니다.")]
+              (str reply-opener
+                   react-pfx
+                   (build-message db cid from-name intent my-persona)
+                   "\n\n" reply-close))
+          (= lv 10)
+            (let [ws (vocab-by-fn db cid "LETTER" 3)
+                  w0 (if (> (length ws) 0) (get (nth ws 0) "w") "")
+                  w1 (if (> (length ws) 1) (get (nth ws 1) "w") "")
+                  w2 (if (> (length ws) 2) (get (nth ws 2) "w") "")]
+              (str react-pfx from-name " " w0 " " w1 " " w2))
+          true (str react-pfx from-name " ..."))
+      true (str react-pfx "ㅎ " from-name))))
+
+;; ── 수신 결정 ─────────────────────────────────────────
 (defn affinity-bonus [aff]
-  ;; 호감도 구간별 답장 확률 보정
-  ;; 범위: 실측 138~65000 (누적 기억 가중치 합)
   (if (> aff 10000) 40
     (if (> aff 3000)  20
       (if (> aff 500)   0
@@ -98,22 +177,3 @@
         aff-mod  (affinity-bonus affinity)
         final    (+ rate ch-bonus aff-mod)]
     (< (rand-int 100) final)))
-
-(defn reply-body [channel from-name to-persona original-body]
-  (cond
-    (= channel "phone")
-      (let [r (rand-int 4)]
-        (cond (= r 0) "ㅇㅇ 나야, 무슨 일이야?"
-              (= r 1) "어 나도 방금 봤어! 대박이지?"
-              (= r 2) "잠깐만 지금 바빠"
-              "ㅎㅎ 그래 알겠어"))
-    (= channel "email")
-      (str from-name "님, 답장 드립니다.\n\n"
-           (cond
-             (= to-persona "RESEARCHER") "흥미로운 내용이네요. 저도 비슷한 패턴을 관찰 중입니다."
-             (= to-persona "ANALYZER")   "데이터 확인했습니다. 제 분석과 비교해보겠습니다."
-             (= to-persona "GUARDIAN")   "네, 알겠습니다. 신중하게 검토해보겠습니다."
-             (= to-persona "COMMUNICATOR") "우와 나도 그 생각했어!! 완전 공감이야ㅎㅎ"
-             "네, 연락 주셔서 감사합니다. 잘 받았습니다.")
-           "\n\n확인 후 다시 연락드리겠습니다.")
-    (str "ㅎㅎ " from-name " 나도 봤어~")))

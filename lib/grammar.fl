@@ -282,6 +282,51 @@
                 (if fam "도와줘서 고마워. " "도움 주셔서 감사해요. ")
               true "")))))))
 
+;; ── 수신 메시지 분석 ─────────────────────────────────
+;; 상대가 보낸 텍스트에서 의도를 추출
+(defn parse-incoming-msg [text]
+  (if (or (= text nil) (= text ""))
+    "RECEIVED_SOCIAL"
+    (let [t (str-lower text)]
+      (cond
+        (or (str-includes? t "고마워") (str-includes? t "감사") (str-includes? t "덕분"))
+          "RECEIVED_THANKS"
+        (or (str-includes? t "잘했") (str-includes? t "대단") (str-includes? t "훌륭") (str-includes? t "멋"))
+          "RECEIVED_PRAISE"
+        (or (str-includes? t "힘들") (str-includes? t "오류") (str-includes? t "문제") (str-includes? t "실패") (str-includes? t "걱정"))
+          "RECEIVED_WORRY"
+        (or (str-includes? t "완료") (str-includes? t "했어") (str-includes? t "결과") (str-includes? t "보고"))
+          "RECEIVED_UPDATE"
+        (or (str-includes? t "?") (str-includes? t "어때") (str-includes? t "뭐야") (str-includes? t "어떻게") (str-includes? t "했나"))
+          "QUESTION"
+        true "RECEIVED_SOCIAL"))))
+
+;; 수신 의도 + 내부 상태 → 반응 의도 결합
+(defn reactive-intent [incoming-intent internal-intent]
+  (cond
+    (= incoming-intent "RECEIVED_THANKS")  "THANKS"
+    (= incoming-intent "RECEIVED_PRAISE")  "PRAISE"
+    (= incoming-intent "RECEIVED_WORRY")   "ANXIETY"
+    (= incoming-intent "RECEIVED_UPDATE")  "SOCIAL"
+    (= incoming-intent "QUESTION")         internal-intent
+    true                                   internal-intent))
+
+;; 수신 의도 → 반응 문장 시작어
+(defn reactive-prefix [incoming-intent reg]
+  (let [fam (= reg 2)]
+    (cond
+      (= incoming-intent "RECEIVED_THANKS")
+        (if fam "별거 아니야. " "별거 아니에요. ")
+      (= incoming-intent "RECEIVED_PRAISE")
+        (if fam "과찬이야~ " "과찬이세요. ")
+      (= incoming-intent "RECEIVED_WORRY")
+        (if fam "많이 힘들었겠다. " "많이 힘드셨겠어요. ")
+      (= incoming-intent "RECEIVED_UPDATE")
+        (if fam "오, 그렇구나! " "오, 그렇군요! ")
+      (= incoming-intent "QUESTION")
+        (if fam "그거 말하자면, " "그 부분은요, ")
+      true "")))
+
 ;; ── N-gram 체인 문장 조립 ────────────────────────────
 ;;
 ;; 단어 역할:
