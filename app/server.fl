@@ -554,6 +554,9 @@
 (defn handle-dashboard [req]
   (server_html (file_read "/home/kimjin/kim/Desktop/kim/01_Active_Projects/ai-village-fl/app/dashboard.html")))
 
+(defn handle-live [req]
+  (server_html (file_read "/home/kimjin/kim/Desktop/kim/01_Active_Projects/ai-village-fl/app/live.html")))
+
 (defn handle-village [req]
   (server_html (file_read "/home/kimjin/kim/Desktop/kim/01_Active_Projects/ai-village-fl/app/village.html")))
 
@@ -686,6 +689,7 @@
 ;; ── 라우팅 ───────────────────────────────────────────
 
 (server_get  "/"                "handle-dashboard")
+(server_get  "/live"           "handle-live")
 (server_get  "/status"          "handle-status")
 (server_get  "/clone/:id/interview" "handle-clone-interview")
 (server_get  "/clone/:id"       "handle-clone-detail")

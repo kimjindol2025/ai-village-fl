@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Village — 실시간 모니터</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: #0a0e1a; color: #c9d1e8; font-family: 'Courier New', monospace; font-size: 13px; }
+
+.header {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 12px 20px; background: #111827; border-bottom: 1px solid #1f2d45;
+}
+.header h1 { font-size: 16px; color: #60a5fa; letter-spacing: 2px; }
+.header .status { display: flex; gap: 16px; align-items: center; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; animation: pulse 2s infinite; }
+@keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
+.dot.dead { background: #ef4444; animation: none; }
+
+.grid { display: grid; grid-template-columns: 1fr 1fr 1fr; grid-template-rows: auto 1fr; gap: 12px; padding: 12px; height: calc(100vh - 50px); }
+
+.card { background: #111827; border: 1px solid #1f2d45; border-radius: 8px; padding: 14px; overflow: hidden; }
+.card h2 { font-size: 11px; color: #6b7280; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 10px; }
+
+/* 상단 스탯 카드들 */
+.stats-row { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; }
+.stat-card { background: #111827; border: 1px solid #1f2d45; border-radius: 8px; padding: 12px 16px; }
+.stat-label { font-size: 10px; color: #6b7280; text-transform: uppercase; letter-spacing: 1px; }
+.stat-value { font-size: 26px; font-weight: bold; margin-top: 4px; }
+.stat-value.blue { color: #60a5fa; }
+.stat-value.green { color: #22c55e; }
+.stat-value.yellow { color: #fbbf24; }
+.stat-value.red { color: #f87171; }
+.stat-value.purple { color: #a78bfa; }
+.stat-sub { font-size: 10px; color: #4b5563; margin-top: 2px; }
+
+/* 클론 감정 히트맵 */
+.clone-grid { display: flex; flex-direction: column; gap: 5px; overflow-y: auto; height: 100%; }
+.clone-row { display: flex; gap: 6px; align-items: center; }
+.clone-name { width: 80px; font-size: 11px; color: #9ca3af; flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bars { display: flex; gap: 4px; flex: 1; }
+.bar-wrap { display: flex; flex-direction: column; gap: 2px; flex: 1; }
+.bar-label { font-size: 9px; color: #4b5563; }
+.bar-bg { background: #1f2937; border-radius: 2px; height: 8px; overflow: hidden; }
+.bar-fill { height: 100%; border-radius: 2px; transition: width .4s; }
+.bar-fill.anx { background: #ef4444; }
+.bar-fill.lon { background: #8b5cf6; }
+.bar-fill.amb { background: #f59e0b; }
+
+/* 메시지 피드 */
+.feed { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; height: 100%; }
+.msg-item { background: #0f172a; border: 1px solid #1e293b; border-radius: 6px; padding: 8px 10px; }
+.msg-meta { display: flex; gap: 6px; align-items: center; margin-bottom: 4px; }
+.msg-from { font-size: 10px; color: #60a5fa; font-weight: bold; }
+.msg-arrow { font-size: 10px; color: #374151; }
+.msg-to { font-size: 10px; color: #34d399; }
+.msg-ch { font-size: 9px; padding: 1px 5px; border-radius: 10px; }
+.msg-ch.phone { background: #1e3a2f; color: #4ade80; }
+.msg-ch.email { background: #1e2a4a; color: #60a5fa; }
+.msg-ch.sns   { background: #2d1f3a; color: #a78bfa; }
+.msg-body { font-size: 12px; color: #d1d5db; line-height: 1.4; }
+.msg-new { border-color: #3b82f6; animation: flash .6s; }
+@keyframes flash { 0%{background:#1e3a5f} 100%{background:#0f172a} }
+
+/* 네트워크 */
+.network-canvas { width: 100%; height: 100%; }
+
+/* 최하단 로그 */
+.log-row { grid-column: 1 / -1; }
+.log-list { display: flex; flex-direction: column-reverse; gap: 2px; overflow-y: auto; height: 60px; }
+.log-item { font-size: 10px; color: #374151; }
+.log-item.ok { color: #22c55e; }
+.log-item.err { color: #ef4444; }
+
+.tick-counter { font-size: 11px; color: #4b5563; }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <h1>🏙 AI Village — 실시간 모니터</h1>
+  <div class="status">
+    <span id="ts" class="tick-counter">대기 중...</span>
+    <div id="dot" class="dot dead"></div>
+    <span id="conn-label" style="font-size:11px;color:#6b7280">연결 중</span>
+  </div>
+</div>
+
+<div class="grid">
+  <!-- 상단 스탯 -->
+  <div class="stats-row">
+    <div class="stat-card">
+      <div class="stat-label">총 메시지</div>
+      <div class="stat-value blue" id="msg-total">—</div>
+      <div class="stat-sub" id="msg-delta">—</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Gini 계수</div>
+      <div class="stat-value yellow" id="gini">—</div>
+      <div class="stat-sub">0=평등 · 1=독점</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">최다 발신 쌍</div>
+      <div class="stat-value purple" id="dominant-score">—</div>
+      <div class="stat-sub" id="dominant-pair">—</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">독백 / 인터뷰</div>
+      <div class="stat-value green" id="mono-inter">—</div>
+      <div class="stat-sub">SNS · 자기 표현</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">틱 수</div>
+      <div class="stat-value red" id="tick-count">—</div>
+      <div class="stat-sub" id="last-tick">—</div>
+    </div>
+  </div>
+
+  <!-- 클론 감정 히트맵 -->
+  <div class="card">
+    <h2>😰 클론 감정 상태</h2>
+    <div class="clone-grid" id="clone-grid">로딩 중...</div>
+  </div>
+
+  <!-- 실시간 메시지 피드 -->
+  <div class="card">
+    <h2>💬 실시간 메시지</h2>
+    <div class="feed" id="feed">로딩 중...</div>
+  </div>
+
+  <!-- 네트워크 그래프 -->
+  <div class="card">
+    <h2>🕸 소통 네트워크</h2>
+    <canvas id="network-canvas" class="network-canvas"></canvas>
+  </div>
+
+  <!-- 이벤트 로그 -->
+  <div class="card log-row">
+    <div class="log-list" id="log"></div>
+  </div>
+</div>
+
+<script>
+const BASE = '';
+let prevMsgTotal = 0;
+let tickCount = 0;
+let networkData = null;
+
+// ── 로그 ─────────────────────────────────────────
+function log(msg, type = '') {
+  const el = document.getElementById('log');
+  const item = document.createElement('div');
+  item.className = 'log-item ' + type;
+  item.textContent = new Date().toLocaleTimeString('ko') + ' ' + msg;
+  el.prepend(item);
+  while (el.children.length > 30) el.removeChild(el.lastChild);
+}
+
+// ── 데이터 fetch ──────────────────────────────────
+async function fetchNeeds() {
+  try {
+    const r = await fetch(BASE + '/needs');
+    const d = await r.json();
+    renderCloneGrid(d.clones || d);
+  } catch(e) { log('needs fetch 실패: ' + e.message, 'err'); }
+}
+
+async function fetchFeed() {
+  try {
+    const r = await fetch(BASE + '/feed');
+    const html = await r.text();
+    // 피드 페이지에서 최근 메시지 파싱 대신 직접 DB API 사용
+    // 텍스트 형식으로 오면 그냥 표시
+    renderFeedFromHtml(html);
+  } catch(e) { log('feed fetch 실패: ' + e.message, 'err'); }
+}
+
+async function fetchSnapshot() {
+  try {
+    const r = await fetch(BASE + '/observe/snapshot');
+    const d = await r.json();
+    updateStats(d);
+  } catch(e) { }
+}
+
+async function fetchRelationships() {
+  try {
+    const r = await fetch(BASE + '/relationships');
+    const html = await r.text();
+    // 관계 데이터 파싱
+  } catch(e) { }
+}
+
+// ── 렌더링 ──────────────────────────────────────
+function renderCloneGrid(clones) {
+  if (!Array.isArray(clones) || !clones.length) return;
+  const grid = document.getElementById('clone-grid');
+  grid.innerHTML = '';
+  clones.forEach(c => {
+    const anx = Math.round(c.anxiety || c.anx || 0);
+    const lon = Math.round(c.loneliness || c.lon || 0);
+    const amb = Math.round(c.ambition || c.amb || 0);
+    const name = (c.name || '').replace('클론_', '');
+    grid.innerHTML += `
+      <div class="clone-row">
+        <div class="clone-name">${name}</div>
+        <div class="bars">
+          <div class="bar-wrap">
+            <div class="bar-label">불안${anx}</div>
+            <div class="bar-bg"><div class="bar-fill anx" style="width:${anx}%"></div></div>
+          </div>
+          <div class="bar-wrap">
+            <div class="bar-label">외로${lon}</div>
+            <div class="bar-bg"><div class="bar-fill lon" style="width:${lon}%"></div></div>
+          </div>
+          <div class="bar-wrap">
+            <div class="bar-label">야망${amb}</div>
+            <div class="bar-bg"><div class="bar-fill amb" style="width:${amb}%"></div></div>
+          </div>
+        </div>
+      </div>`;
+  });
+}
+
+function renderFeedFromHtml(html) {
+  // feed 페이지가 HTML로 오면 JSON 파싱 시도
+  try {
+    const d = JSON.parse(html);
+    renderFeedItems(d.messages || d);
+  } catch(e) {
+    // HTML이면 파싱 건너뜀
+  }
+}
+
+function renderFeedItems(msgs) {
+  if (!Array.isArray(msgs) || !msgs.length) return;
+  const feed = document.getElementById('feed');
+  feed.innerHTML = '';
+  msgs.slice(0, 15).forEach((m, i) => {
+    const from = (m.from_name || '?').replace('클론_', '');
+    const to   = (m.to_name || '?').replace('클론_', '');
+    const ch   = m.channel || 'phone';
+    const body = m.body || '';
+    feed.innerHTML += `
+      <div class="msg-item ${i === 0 ? 'msg-new' : ''}">
+        <div class="msg-meta">
+          <span class="msg-from">${from}</span>
+          <span class="msg-arrow">→</span>
+          <span class="msg-to">${to}</span>
+          <span class="msg-ch ${ch}">${ch}</span>
+        </div>
+        <div class="msg-body">${body.substring(0, 80)}${body.length > 80 ? '...' : ''}</div>
+      </div>`;
+  });
+}
+
+function updateStats(d) {
+  const msgTotal = d.msg_total || 0;
+  const delta = msgTotal - prevMsgTotal;
+  if (prevMsgTotal > 0 && delta > 0) {
+    document.getElementById('msg-delta').textContent = '+' + delta + ' 이번 틱';
+  }
+  prevMsgTotal = msgTotal;
+  document.getElementById('msg-total').textContent = msgTotal.toLocaleString();
+
+  const gini = d.gini;
+  if (gini !== undefined) {
+    document.getElementById('gini').textContent = Number(gini).toFixed(3);
+    const gEl = document.getElementById('gini');
+    gEl.className = 'stat-value ' + (gini > 0.5 ? 'red' : gini > 0.35 ? 'yellow' : 'green');
+  }
+
+  if (d.dominant) {
+    const dom = d.dominant;
+    document.getElementById('dominant-score').textContent = (dom.score || 0).toLocaleString();
+    document.getElementById('dominant-pair').textContent =
+      (dom.f || '').replace('클론_','') + ' → ' + (dom.t || '').replace('클론_','');
+  }
+
+  const mono = d.monologues || 0;
+  const inter = d.interviews || 0;
+  document.getElementById('mono-inter').textContent = mono + ' / ' + inter;
+
+  if (d.ts) {
+    document.getElementById('ts').textContent = new Date(d.ts).toLocaleTimeString('ko');
+    document.getElementById('last-tick').textContent = new Date(d.ts).toLocaleTimeString('ko');
+  }
+}
+
+// ── 네트워크 그래프 ──────────────────────────────
+function drawNetwork(canvas, clones) {
+  const ctx = canvas.getContext('2d');
+  const W = canvas.offsetWidth;
+  const H = canvas.offsetHeight;
+  canvas.width = W;
+  canvas.height = H;
+  ctx.clearRect(0, 0, W, H);
+
+  if (!clones || !clones.length) {
+    ctx.fillStyle = '#374151';
+    ctx.font = '12px monospace';
+    ctx.fillText('데이터 로딩 중...', W/2 - 50, H/2);
+    return;
+  }
+
+  const n = clones.length;
+  const cx = W / 2, cy = H / 2;
+  const r = Math.min(W, H) * 0.36;
+
+  // 클론 위치 계산
+  const positions = clones.map((c, i) => ({
+    x: cx + r * Math.cos((i / n) * Math.PI * 2 - Math.PI / 2),
+    y: cy + r * Math.sin((i / n) * Math.PI * 2 - Math.PI / 2),
+    name: (c.name || '').replace('클론_', ''),
+    anx: c.anxiety || 0,
+    lon: c.loneliness || 0,
+    amb: c.ambition || 0
+  }));
+
+  // 간선 (연결선) — 동적 데이터 없으면 순환으로
+  ctx.strokeStyle = 'rgba(59,130,246,0.15)';
+  ctx.lineWidth = 1;
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      if (Math.random() < 0.3) {
+        ctx.beginPath();
+        ctx.moveTo(positions[i].x, positions[i].y);
+        ctx.lineTo(positions[j].x, positions[j].y);
+        ctx.stroke();
+      }
+    }
+  }
+
+  // 노드
+  positions.forEach(p => {
+    const dominant = p.anx > 70 || p.lon > 70;
+    const color = p.anx > 70 ? '#ef4444' : p.lon > 70 ? '#8b5cf6' : p.amb > 70 ? '#f59e0b' : '#60a5fa';
+
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, dominant ? 9 : 6, 0, Math.PI * 2);
+    ctx.fillStyle = color + '33';
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.fillStyle = '#d1d5db';
+    ctx.font = '9px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(p.name, p.x, p.y + 18);
+  });
+}
+
+// ── SSE 연결 ──────────────────────────────────────
+let es = null;
+let clonesData = null;
+
+function connectSSE() {
+  if (es) es.close();
+  es = new EventSource(BASE + '/observe/stream');
+
+  es.onopen = () => {
+    document.getElementById('dot').className = 'dot';
+    document.getElementById('conn-label').textContent = '연결됨';
+    log('SSE 연결 완료', 'ok');
+    // 초기 데이터 로드
+    loadAll();
+  };
+
+  es.onmessage = (e) => {
+    try {
+      const d = JSON.parse(e.data);
+      tickCount++;
+      document.getElementById('tick-count').textContent = tickCount;
+      updateStats(d);
+      log(`틱 ${tickCount} — msg:${d.msg_total} gini:${Number(d.gini || 0).toFixed(3)}`, 'ok');
+      // 틱마다 피드+needs 새로고침
+      loadAll();
+    } catch(err) { log('SSE 파싱 오류: ' + err.message, 'err'); }
+  };
+
+  es.onerror = () => {
+    document.getElementById('dot').className = 'dot dead';
+    document.getElementById('conn-label').textContent = '연결 끊김';
+    log('SSE 오류 — 5초 후 재연결', 'err');
+    es.close();
+    setTimeout(connectSSE, 5000);
+  };
+}
+
+async function loadAll() {
+  // needs 로드 → {needs: [{name, anxiety, loneliness, ambition, ...}], fatigue: [...]}
+  try {
+    const r = await fetch(BASE + '/needs');
+    const d = await r.json();
+    const needs = d.needs || [];
+    if (Array.isArray(needs) && needs.length) {
+      clonesData = needs;
+      renderCloneGrid(needs);
+      const canvas = document.getElementById('network-canvas');
+      drawNetwork(canvas, needs);
+    }
+  } catch(e) { log('needs 오류: ' + e.message, 'err'); }
+
+  // 최근 메시지 — phone + sns 혼합 (각 10개씩)
+  try {
+    const [rp, rs] = await Promise.all([
+      fetch(BASE + '/feed/phone'),
+      fetch(BASE + '/feed/sns')
+    ]);
+    const dp = await rp.json();
+    const ds = await rs.json();
+    const calls = (dp.calls || []).slice(0, 8);
+    const posts = (ds.posts || []).slice(0, 8);
+    // 시간순 정렬 혼합
+    const all = [...calls, ...posts].sort((a, b) =>
+      (b.id || 0) - (a.id || 0)
+    ).slice(0, 15);
+    if (all.length) renderFeedItems(all);
+  } catch(e) { log('feed 오류: ' + e.message, 'err'); }
+
+  // snapshot
+  try {
+    const r = await fetch(BASE + '/observe/snapshot');
+    if (r.ok) {
+      const d = await r.json();
+      updateStats(d);
+    }
+  } catch(e) {}
+}
+
+// 시작
+connectSSE();
+
+// 주기적 새로고침 (SSE 없어도 30초마다)
+setInterval(loadAll, 30000);
+</script>
+</body>
+</html>
