@@ -465,6 +465,53 @@
   .nt-school   { background:#14532d; color:#86efac; }
   .nt-work     { background:#1e3a5f; color:#93c5fd; }
   .nt-system   { background:#2e1065; color:#c4b5fd; }
+
+  /* ── 비교탭 전용 ─────────────────────────── */
+  .cmp-wrap { padding:16px; max-width:1400px; margin:0 auto; }
+  .cmp-card {
+    background:#1e2235;
+    border:1px solid #323655;
+    border-radius:10px;
+    padding:14px 18px;
+    min-width:0;        /* grid collapse 방지 */
+  }
+  .cmp-card-label {
+    font-size:11px; font-weight:700;
+    text-transform:uppercase; letter-spacing:.08em;
+    color:#8892b0; margin-bottom:12px;
+  }
+  .cmp-grid2  { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:12px; }
+  .cmp-grid4  { display:grid; grid-template-columns:1fr 1fr 1fr 1fr; gap:12px; }
+  .cmp-grid-ha { display:grid; grid-template-columns:1fr 130px 1fr; gap:10px; margin-bottom:12px; align-items:stretch; }
+  .cmp-head-card { background:#1e2235; border:1px solid #323655; border-radius:10px; padding:14px 18px; min-width:0; }
+  .cmp-head-a-card { border-top:3px solid #6366f1; }
+  .cmp-head-b-card { border-top:3px solid #22c55e; }
+  .cmp-relation-card {
+    background:#1e2235; border:1px solid #323655; border-radius:10px;
+    padding:12px 16px; min-width:0;
+    display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px;
+  }
+  .cmp-needs-row {
+    display:grid; grid-template-columns:1fr 80px 1fr;
+    gap:6px; align-items:center; margin-bottom:10px;
+  }
+  .cmp-needs-row > * { min-width:0; }
+  .cmp-bar-bg { background:#2a2d3a; border-radius:3px; height:8px; overflow:hidden; margin-top:3px; }
+  .cmp-bar-fill { height:100%; border-radius:3px; }
+  .cmp-bar-r { display:flex; justify-content:flex-end; }
+  .cmp-diff-cell { text-align:center; }
+  .cmp-diff-val { font-size:14px; font-weight:800; line-height:1; }
+  .cmp-diff-lbl { font-size:9px; color:#64748b; margin-top:2px; }
+  .cmp-ch-bar { background:#2a2d3a; height:7px; border-radius:3px; overflow:hidden; margin-top:2px; }
+  .cmp-chat-msg {
+    padding:6px 10px; border-radius:0 5px 5px 0;
+    margin-bottom:6px; background:#111827;
+  }
+  .cmp-vocab-row { display:flex; align-items:center; gap:6px; margin-bottom:6px; }
+  .cmp-vocab-bar { background:#2a2d3a; height:4px; border-radius:2px; overflow:hidden; margin-top:2px; }
+  .cmp-traj-grid { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  .cmp-traj-grid > * { min-width:0; }
+  .cmp-section-full { margin-bottom:12px; }
 </style>
 </head>
 <body>
@@ -704,103 +751,101 @@
 
 <!-- 비교 탭 -->
 <div id="tab-compare" class="tab-panel">
-<div style="padding:16px;max-width:1400px;margin:0 auto">
+<div class="cmp-wrap">
 
   <!-- 클론 선택 바 -->
-  <div style="display:flex;align-items:center;gap:12px;background:var(--card);border:1px solid var(--border);border-radius:10px;padding:12px 18px;margin-bottom:16px">
-    <span style="font-size:12px;color:var(--muted);font-weight:700;white-space:nowrap">클론 선택</span>
-    <select id="cmp-a" style="background:var(--bg);border:1px solid var(--border);color:var(--text);padding:5px 10px;border-radius:6px;font-size:13px;flex:1"></select>
-    <span style="color:var(--muted);font-weight:700">vs</span>
-    <select id="cmp-b" style="background:var(--bg);border:1px solid var(--border);color:var(--text);padding:5px 10px;border-radius:6px;font-size:13px;flex:1"></select>
+  <div class="cmp-card" style="display:flex;align-items:center;gap:12px;padding:12px 18px;margin-bottom:16px">
+    <span style="font-size:12px;color:#8892b0;font-weight:700;white-space:nowrap">클론 선택</span>
+    <select id="cmp-a" style="background:#111827;border:1px solid #323655;color:#e2e8f0;padding:5px 10px;border-radius:6px;font-size:13px;flex:1"></select>
+    <span style="color:#8892b0;font-weight:700">vs</span>
+    <select id="cmp-b" style="background:#111827;border:1px solid #323655;color:#e2e8f0;padding:5px 10px;border-radius:6px;font-size:13px;flex:1"></select>
     <button id="cmp-btn" style="background:#6366f1;color:#fff;border:none;padding:6px 16px;border-radius:6px;cursor:pointer;font-size:13px;font-weight:600;white-space:nowrap">🔬 비교하기</button>
-    <span id="cmp-gap-badge" style="font-size:11px;color:var(--muted);white-space:nowrap"></span>
+    <span id="cmp-gap-badge" style="font-size:11px;color:#8892b0;white-space:nowrap"></span>
   </div>
 
   <!-- 비교 결과 -->
   <div id="cmp-result" style="display:none">
 
-    <!-- ① 헤더 카드 — A / 관계지수 / B -->
-    <div style="display:grid;grid-template-columns:1fr auto 1fr;gap:10px;margin-bottom:12px;align-items:stretch">
-      <div id="cmp-head-a" style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 18px;border-top:3px solid #6366f1"></div>
-      <!-- 관계 지수 -->
-      <div id="cmp-relation" style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:12px 16px;min-width:120px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px"></div>
-      <div id="cmp-head-b" style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 18px;border-top:3px solid #22c55e"></div>
+    <!-- ① 헤더: A / 관계지수 / B -->
+    <div class="cmp-grid-ha cmp-section-full">
+      <div id="cmp-head-a" class="cmp-head-card cmp-head-a-card"></div>
+      <div id="cmp-relation" class="cmp-relation-card"></div>
+      <div id="cmp-head-b" class="cmp-head-card cmp-head-b-card"></div>
     </div>
 
-    <!-- ② 욕구 비교 (미러 바) -->
-    <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 18px;margin-bottom:12px">
-      <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:12px">🧠 욕구 비교</div>
+    <!-- ② 욕구 비교 -->
+    <div class="cmp-card cmp-section-full">
+      <div class="cmp-card-label">🧠 욕구 비교</div>
       <div id="cmp-needs"></div>
     </div>
 
-    <!-- ③ 채널 분포 + 발신량 -->
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px">
-      <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 18px">
-        <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:10px">📡 채널 분포</div>
+    <!-- ③④ 채널 분포 + 직접 대화 -->
+    <div class="cmp-grid2">
+      <div class="cmp-card">
+        <div class="cmp-card-label">📡 채널 분포</div>
         <div id="cmp-channels"></div>
       </div>
-      <!-- ④ A↔B 직접 대화 이력 -->
-      <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 18px">
-        <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:10px">💬 직접 대화 이력</div>
+      <div class="cmp-card">
+        <div class="cmp-card-label">💬 직접 대화 이력</div>
         <div id="cmp-chat"></div>
       </div>
     </div>
 
     <!-- ⑤ 어휘 비교 -->
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px">
-      <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 18px">
-        <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:10px">📚 어휘 특성 (A)</div>
+    <div class="cmp-grid2" style="margin-top:12px">
+      <div class="cmp-card">
+        <div class="cmp-card-label">📚 어휘 특성 (A)</div>
         <div id="cmp-vocab-a"></div>
       </div>
-      <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 18px">
-        <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:10px">📚 어휘 특성 (B)</div>
+      <div class="cmp-card">
+        <div class="cmp-card-label">📚 어휘 특성 (B)</div>
         <div id="cmp-vocab-b"></div>
       </div>
     </div>
 
-    <!-- ⑥ 감정 궤적 미니 차트 -->
-    <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 18px;margin-bottom:12px">
-      <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:10px">📈 감정 delta 궤적 (최근 10틱)</div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
+    <!-- ⑥ 감정 궤적 -->
+    <div class="cmp-card cmp-section-full" style="margin-top:12px">
+      <div class="cmp-card-label">📈 감정 delta 궤적 (최근 10틱)</div>
+      <div class="cmp-traj-grid">
         <div>
-          <div style="font-size:11px;color:#6366f1;margin-bottom:6px;font-weight:600" id="cmp-traj-label-a"></div>
-          <canvas id="cmp-traj-a" height="80"></canvas>
+          <div id="cmp-traj-label-a" style="font-size:11px;color:#6366f1;margin-bottom:6px;font-weight:600"></div>
+          <canvas id="cmp-traj-a" height="80" style="width:100%"></canvas>
         </div>
         <div>
-          <div style="font-size:11px;color:#22c55e;margin-bottom:6px;font-weight:600" id="cmp-traj-label-b"></div>
-          <canvas id="cmp-traj-b" height="80"></canvas>
+          <div id="cmp-traj-label-b" style="font-size:11px;color:#22c55e;margin-bottom:6px;font-weight:600"></div>
+          <canvas id="cmp-traj-b" height="80" style="width:100%"></canvas>
         </div>
       </div>
     </div>
 
     <!-- ⑦ 학교 + 관계 패턴 -->
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px">
-      <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 18px">
-        <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:10px">🏫 학교 진도</div>
+    <div class="cmp-grid2" style="margin-top:12px">
+      <div class="cmp-card">
+        <div class="cmp-card-label">🏫 학교 진도</div>
         <div id="cmp-school"></div>
       </div>
-      <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 18px">
-        <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:10px">🤝 관계 패턴</div>
+      <div class="cmp-card">
+        <div class="cmp-card-label">🤝 관계 패턴</div>
         <div id="cmp-social"></div>
       </div>
     </div>
 
     <!-- ⑧ 자기루프 + 존재성 -->
-    <div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:12px">
-      <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 18px">
-        <div style="font-size:11px;font-weight:700;color:var(--muted);margin-bottom:8px">🔄 자기루프 (A)</div>
+    <div class="cmp-grid4" style="margin-top:12px">
+      <div class="cmp-card">
+        <div class="cmp-card-label">🔄 자기루프 A</div>
         <div id="cmp-self-a"></div>
       </div>
-      <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 18px">
-        <div style="font-size:11px;font-weight:700;color:var(--muted);margin-bottom:8px">🔄 자기루프 (B)</div>
+      <div class="cmp-card">
+        <div class="cmp-card-label">🔄 자기루프 B</div>
         <div id="cmp-self-b"></div>
       </div>
-      <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 18px">
-        <div style="font-size:11px;font-weight:700;color:var(--muted);margin-bottom:8px">🧬 존재성 A</div>
+      <div class="cmp-card">
+        <div class="cmp-card-label">🧬 존재성 A</div>
         <div id="cmp-identity-a"></div>
       </div>
-      <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 18px">
-        <div style="font-size:11px;font-weight:700;color:var(--muted);margin-bottom:8px">🧬 존재성 B</div>
+      <div class="cmp-card">
+        <div class="cmp-card-label">🧬 존재성 B</div>
         <div id="cmp-identity-b"></div>
       </div>
     </div>
@@ -2072,25 +2117,25 @@ async function runCompare() {
     const va = Math.round(an[nd.key]||0), vb = Math.round(bn[nd.key]||0);
     const diff = va - vb;
     const diffCol = Math.abs(diff) > 20 ? (diff>0?'#ef4444':'#3b82f6') : '#475569';
-    return `<div style="display:grid;grid-template-columns:1fr 80px 1fr;gap:6px;align-items:center;margin-bottom:10px">
+    return `<div class="cmp-needs-row">
       <div>
         <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:3px">
-          <span style="color:var(--muted)">${nd.label}</span><span style="font-weight:700;color:#c7d2fe">${va}</span>
+          <span style="color:#8892b0">${nd.label}</span><span style="font-weight:700;color:#c7d2fe">${va}</span>
         </div>
-        <div style="background:var(--border);border-radius:3px;height:8px">
-          <div style="width:${va}%;height:100%;border-radius:3px;background:${nd.color};opacity:.85"></div>
+        <div class="cmp-bar-bg">
+          <div class="cmp-bar-fill" style="width:${va}%;background:${nd.color};opacity:.85"></div>
         </div>
       </div>
-      <div style="text-align:center">
-        <div style="font-size:13px;font-weight:800;color:${diffCol}">${diff>0?'+':''}${diff}</div>
-        <div style="font-size:9px;color:var(--muted)">${Math.abs(diff)>30?'큰 차이':Math.abs(diff)>10?'차이 있음':'비슷'}</div>
+      <div class="cmp-diff-cell">
+        <div class="cmp-diff-val" style="color:${diffCol}">${diff>0?'+':''}${diff}</div>
+        <div class="cmp-diff-lbl">${Math.abs(diff)>30?'큰 차이':Math.abs(diff)>10?'차이 있음':'비슷'}</div>
       </div>
       <div>
         <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:3px">
-          <span style="font-weight:700;color:#bbf7d0">${vb}</span><span style="color:var(--muted)">${nd.label}</span>
+          <span style="font-weight:700;color:#bbf7d0">${vb}</span><span style="color:#8892b0">${nd.label}</span>
         </div>
-        <div style="background:var(--border);border-radius:3px;height:8px;display:flex;justify-content:flex-end">
-          <div style="width:${vb}%;height:100%;border-radius:3px;background:${nd.color};opacity:.65"></div>
+        <div class="cmp-bar-bg cmp-bar-r">
+          <div class="cmp-bar-fill" style="width:${vb}%;background:${nd.color};opacity:.65"></div>
         </div>
       </div>
     </div>`;
@@ -2103,20 +2148,20 @@ async function runCompare() {
     const bars = ['phone','email','sns'].map(chk => {
       const row = ch.find(c=>c.channel===chk) || {cnt:0};
       const pct = Math.round(row.cnt/total*100);
-      return `<div style="margin-bottom:6px">
-        <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:2px">
-          <span>${chIco[chk]} ${chk}</span><span style="color:${color}">${pct}%</span>
+      return `<div style="margin-bottom:8px">
+        <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:3px">
+          <span>${chIco[chk]} ${chk}</span><span style="color:${color};font-weight:700">${pct}%</span>
         </div>
-        <div style="background:var(--border);height:7px;border-radius:3px">
-          <div style="width:${pct}%;height:100%;border-radius:3px;background:${color};opacity:.8"></div>
+        <div class="cmp-ch-bar">
+          <div style="width:${pct}%;height:100%;border-radius:3px;background:${color};opacity:.85"></div>
         </div>
       </div>`;
     }).join('');
-    return `<div style="font-size:11px;color:var(--muted);margin-bottom:8px;font-weight:600">${p.clone&&p.clone.name} — 총 ${fmtNum(sentTotal)}건</div>${bars}`;
+    return `<div style="font-size:12px;color:#a0aec0;margin-bottom:10px;font-weight:700;border-bottom:1px solid #323655;padding-bottom:6px">${p.clone&&p.clone.name} <span style="color:#64748b;font-weight:400">— 총 ${fmtNum(sentTotal)}건</span></div>${bars}`;
   };
   document.getElementById('cmp-channels').innerHTML =
     chHtml(a, ex.sent_a||0, '#6366f1') +
-    '<hr style="border-color:var(--border);margin:10px 0">' +
+    '<hr style="border-color:#323655;margin:12px 0">' +
     chHtml(b, ex.sent_b||0, '#22c55e');
 
   // ④ A↔B 직접 대화 이력
@@ -2129,9 +2174,9 @@ async function runCompare() {
       const isAb = m.from_name === nameA;
       const col = isAb ? '#818cf8' : '#34d399';
       const dir = isAb ? `<span style="color:#818cf8">A</span>→<span style="color:#34d399">B</span>` : `<span style="color:#34d399">B</span>→<span style="color:#818cf8">A</span>`;
-      return `<div style="padding:5px 8px;border-left:2px solid ${col};margin-bottom:5px;background:#0f172a;border-radius:0 4px 4px 0">
-        <div style="font-size:10px;color:var(--muted);margin-bottom:2px">${dir} ${chIco[m.channel]||m.channel}</div>
-        <div style="font-size:11px;color:#d1d5db;line-height:1.4">${(m.body||'').substring(0,60)}${(m.body||'').length>60?'…':''}</div>
+      return `<div class="cmp-chat-msg" style="border-left:3px solid ${col}">
+        <div style="font-size:10px;color:#64748b;margin-bottom:3px">${dir} ${chIco[m.channel]||m.channel}</div>
+        <div style="font-size:12px;color:#e2e8f0;line-height:1.5">${(m.body||'').substring(0,70)}${(m.body||'').length>70?'…':''}</div>
       </div>`;
     }).join('');
   }
@@ -2143,13 +2188,14 @@ async function runCompare() {
     return words.map((w, i) => {
       const pct = Math.round((w.cnt||0)/max*100);
       const col = i===0?'#f59e0b':i<3?'#60a5fa':'#475569';
-      return `<div style="display:flex;align-items:center;gap:6px;margin-bottom:5px">
-        <span style="font-size:10px;color:var(--muted);width:14px;text-align:right">${i+1}</span>
-        <div style="flex:1">
-          <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:2px">
-            <span style="color:#e2e8f0">${w.word}</span><span style="color:${col}">${fmtNum(w.cnt)}</span>
+      return `<div class="cmp-vocab-row">
+        <span style="font-size:10px;color:#64748b;width:14px;text-align:right">${i+1}</span>
+        <div style="flex:1;min-width:0">
+          <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:2px">
+            <span style="color:#e2e8f0;font-weight:${i<3?'600':'400'}">${w.word}</span>
+            <span style="color:${col};font-weight:700">${fmtNum(w.cnt)}</span>
           </div>
-          <div style="background:var(--border);height:4px;border-radius:2px">
+          <div class="cmp-vocab-bar">
             <div style="width:${pct}%;height:100%;border-radius:2px;background:${col}"></div>
           </div>
         </div>
