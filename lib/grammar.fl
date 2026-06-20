@@ -1,0 +1,487 @@
+;; grammar.fl — N-gram 체인 언어 생성 엔진
+;;
+;; 단어 선택 흐름:
+;;   e (감정표현) → N-gram으로 a (동작) 탐색 → N-gram으로 o (대상) 탐색
+;;   선택 시마다 e→a, a→o 쌍을 school_ngram에 기록
+;;   초기: 랜덤 / 학습 쌓일수록: 클론만의 조합 패턴 형성
+
+;; ── 졸업 단어 조회 (social_function 기반) ─────────────
+(defn vocab-by-fn [db clone-id func limit]
+  (db_query db
+    "SELECT sc.content as w FROM school_log sl
+     JOIN school_curriculum sc ON sc.id=sl.curriculum_id
+     WHERE sl.clone_id=? AND sc.social_function=? AND sl.graduated=1
+     ORDER BY RANDOM() LIMIT ?" [clone-id func limit]))
+
+(defn vocab-fn-count [db clone-id func]
+  (let [r (db_query db
+    "SELECT COUNT(*) as c FROM school_log sl
+     JOIN school_curriculum sc ON sc.id=sl.curriculum_id
+     WHERE sl.clone_id=? AND sc.social_function=? AND sl.graduated=1"
+    [clone-id func])]
+    (if (> (length r) 0) (* 1 (get (nth r 0) "c")) 0)))
+
+(defn fn-pick [ws]
+  (if (> (length ws) 0) (get (nth ws 0) "w") ""))
+
+;; ── 한국어 조사 선택 ──────────────────────────────────
+;; (code-44032)%28==0 → 받침 없음 → 를, 아니면 을
+(defn josa-reul [word]
+  (if (> (length word) 0)
+    (let [last-ch (char-at word (- (length word) 1))
+          code    (char-code last-ch)
+          batchim (if (and (>= code 44032) (<= code 55203))
+                    (% (- code 44032) 28)
+                    0)]
+      (if (= batchim 0) "를" "을"))
+    "를"))
+
+;; ── N-gram 쌍 기록 ────────────────────────────────────
+(defn ngram-pair [db cid w1 w2]
+  (if (or (= w1 "") (= w2 ""))
+    nil
+    (db_exec db
+      "INSERT INTO school_ngram(clone_id, prev_word, next_word, count, updated_at)
+       VALUES(?,?,?,1,?) ON CONFLICT(clone_id,prev_word,next_word)
+       DO UPDATE SET count=MIN(count+1, 9999), updated_at=?"
+      [cid w1 w2 (now_iso) (now_iso)])))
+
+;; ── N-gram 기반 다음 단어 선택 ───────────────────────
+(defn ngram-pick [db cid prev-word social-func]
+  (if (= prev-word "")
+    nil
+    (let [rows (db_query db
+          "SELECT sn.next_word FROM school_ngram sn
+           JOIN school_curriculum sc ON sc.content=sn.next_word
+           JOIN school_log sl ON sl.clone_id=?
+             AND sl.curriculum_id=sc.id AND sl.graduated=1
+           WHERE sn.clone_id=? AND sn.prev_word=?
+             AND sc.social_function=?
+           ORDER BY sn.count DESC LIMIT 1"
+          [cid cid prev-word social-func])]
+      (if (> (length rows) 0) (get (nth rows 0) "next_word") nil))))
+
+;; N-gram 우선, 33% 확률로 랜덤(다양성 확보)
+(defn pick-word [db cid prev-word social-func]
+  (let [use-ng (< (rand-int 3) 2)
+        ng (if use-ng (ngram-pick db cid prev-word social-func) nil)]
+    (if (not (= ng nil))
+      ng
+      (fn-pick (vocab-by-fn db cid social-func 1)))))
+
+;; 친밀도 조회 (이름으로 ID 찾고 clone_memories 합산)
+(defn affinity-get [db from-id to-name]
+  (let [to-rows (db_query db "SELECT id FROM clones WHERE name=?" [to-name])
+        to-id   (if (> (length to-rows) 0) (* 1 (get (nth to-rows 0) "id")) 0)]
+    (if (= to-id 0) 0
+      (* 1.0 (get (nth (db_query db
+        "SELECT COALESCE(SUM(weight),0) as aff FROM clone_memories
+         WHERE clone_id=? AND target_id=?" [from-id to-id]) 0) "aff")))))
+
+;; 친밀도 → 말투 레지스터 (0=격식 1=보통 2=반말)
+(defn speech-register [affinity]
+  (if (> affinity 5000) 2
+    (if (> affinity 1000) 1
+      0)))
+
+;; 레지스터별 동사 어미
+(defn ending-did [register]
+  (cond (= register 2) "했어"
+        (= register 1) "했어요"
+        true           "했습니다."))
+
+(defn ending-do [register]
+  (cond (= register 2) "해"
+        (= register 1) "해요"
+        true           "합니다."))
+
+(defn ending-q [register]
+  (cond (= register 2) "했어?"
+        (= register 1) "했나요?"
+        true           "했습니까?"))
+
+(defn ending-will [register]
+  (cond (= register 2) "할게"
+        (= register 1) "할게요"
+        true           "하겠습니다."))
+
+;; e 단어 풀에서 랜덤 선택 (LIMIT 3 중 무작위)
+(defn pick-e [db cid sfn]
+  (let [pool (vocab-by-fn db cid sfn 3)
+        n    (length pool)]
+    (if (= n 0) ""
+      (get (nth pool (rand-int n)) "w"))))
+
+;; 감정 상태 → 실제 사용할 social_function 결정 (졸업 어휘 최대 활용)
+(defn emotion-fn [db cid intent]
+  (let [needs-rows (db_query db
+          "SELECT loneliness, anxiety, ambition FROM clone_needs WHERE clone_id=?" [cid])
+        lonely   (if (> (length needs-rows) 0) (* 1.0 (get (nth needs-rows 0) "loneliness")) 0.0)
+        anxious  (if (> (length needs-rows) 0) (* 1.0 (get (nth needs-rows 0) "anxiety")) 0.0)
+        ambition (if (> (length needs-rows) 0) (* 1.0 (get (nth needs-rows 0) "ambition")) 0.0)]
+    (cond
+      (= intent "THANKS")  "THANKS"
+      (= intent "PRAISE")  "PRAISE"
+      (= intent "SOCIAL")  (cond (> lonely 60)  "JOY"      true "SOCIAL")
+      (= intent "ANXIETY") (cond (> anxious 70) "NEGATIVE"  true "ANXIETY")
+      (= intent "WORK")    (cond (> ambition 75) "PRAISE"   true "SOCIAL")
+      true "SOCIAL")))
+
+;; Stage 21: 완성 이메일 문단 — 현재 감정/상황에 맞는 것 우선 선택
+(defn s21-pick [db cid]
+  (let [needs-rows (db_query db
+        "SELECT loneliness, anxiety, ambition FROM clone_needs WHERE clone_id=?" [cid])
+        anxious  (if (> (length needs-rows) 0) (* 1.0 (get (nth needs-rows 0) "anxiety"))  0.0)
+        ambition (if (> (length needs-rows) 0) (* 1.0 (get (nth needs-rows 0) "ambition")) 0.0)
+        lonely   (if (> (length needs-rows) 0) (* 1.0 (get (nth needs-rows 0) "loneliness")) 0.0)
+        ;; 상황 키워드: 맞는 게 있으면 우선, 없으면 전체 RANDOM
+        kw (cond
+             (> anxious 70)  "%오류%"
+             (> ambition 75) "%완료%"
+             (> lonely 65)   "%감사%"
+             true            nil)
+        rows (if (= kw nil)
+               (db_query db
+                 "SELECT sc.content as w FROM school_log sl
+                  JOIN school_curriculum sc ON sc.id=sl.curriculum_id
+                  WHERE sl.clone_id=? AND sl.graduated=1 AND sc.stage=21
+                  ORDER BY RANDOM() LIMIT 1" [cid])
+               (db_query db
+                 "SELECT sc.content as w FROM school_log sl
+                  JOIN school_curriculum sc ON sc.id=sl.curriculum_id
+                  WHERE sl.clone_id=? AND sl.graduated=1 AND sc.stage=21
+                  ORDER BY CASE WHEN sc.content LIKE ? THEN 0 ELSE 1 END, RANDOM()
+                  LIMIT 1" [cid kw]))]
+    (if (> (length rows) 0) (get (nth rows 0) "w") nil)))
+
+;; Stage 22: 빈칸(___) 채우기 템플릿
+(defn s22-fill [db cid]
+  (let [tmpl-rows (db_query db
+        "SELECT sc.content as w FROM school_log sl
+         JOIN school_curriculum sc ON sc.id=sl.curriculum_id
+         WHERE sl.clone_id=? AND sl.graduated=1 AND sc.stage=22
+         ORDER BY RANDOM() LIMIT 1" [cid])
+        a-rows (vocab-by-fn db cid "WORK_ACTION" 3)
+        ai     (if (> (length a-rows) 0) (rand-int (length a-rows)) 0)
+        action (if (> (length a-rows) 0) (get (nth a-rows ai) "w") "처리")]
+    (if (= (length tmpl-rows) 0) nil
+      (str_replace_in (get (nth tmpl-rows 0) "w") "___" action))))
+
+;; 클론 성격 + 감정 상태 → 표현 스타일 (0=격식 1=조심 2=자신감 3=분석 4=친근)
+(defn clone-style [db cid personality]
+  (let [needs-rows (db_query db
+          "SELECT loneliness, anxiety, ambition FROM clone_needs WHERE clone_id=?" [cid])
+        lonely   (if (> (length needs-rows) 0) (* 1.0 (get (nth needs-rows 0) "loneliness")) 0.0)
+        anxious  (if (> (length needs-rows) 0) (* 1.0 (get (nth needs-rows 0) "anxiety")) 0.0)
+        ambition (if (> (length needs-rows) 0) (* 1.0 (get (nth needs-rows 0) "ambition")) 0.0)
+        base (cond
+               (= personality "GUARDIAN")     0
+               (= personality "LEADER")        2
+               (= personality "ANALYZER")      3
+               (= personality "RESEARCHER")    3
+               (= personality "EXPLORER")      4
+               (= personality "CREATOR")       4
+               (= personality "COMMUNICATOR")  4
+               (= personality "INTEGRATOR")    2
+               true 0)]
+    (cond
+      (> anxious 70)  1
+      (> lonely 65)   4
+      (> ambition 80) 2
+      true base)))
+
+;; ── 의도 결정: 기억 + 현재 상태 ──────────────────────
+(defn comms-intent [db clone-id]
+  (let [helped-rows (db_query db
+          "SELECT COUNT(*) as c FROM clone_memories
+           WHERE clone_id=? AND event_type IN ('got-reply','cheer','received')
+           AND id > (SELECT COALESCE(MAX(id),0) - 5 FROM clone_memories WHERE clone_id=?)"
+          [clone-id clone-id])
+        helped (if (> (length helped-rows) 0) (* 1 (get (nth helped-rows 0) "c")) 0)
+        needs-rows (db_query db
+          "SELECT loneliness, ambition, anxiety FROM clone_needs WHERE clone_id=?" [clone-id])
+        lonely   (if (> (length needs-rows) 0) (* 1.0 (get (nth needs-rows 0) "loneliness")) 0.0)
+        anxious  (if (> (length needs-rows) 0) (* 1.0 (get (nth needs-rows 0) "anxiety")) 0.0)
+        ambition (if (> (length needs-rows) 0) (* 1.0 (get (nth needs-rows 0) "ambition")) 0.0)]
+    (cond
+      (> helped 0)     "THANKS"
+      (> ambition 75)  "PRAISE"
+      (> lonely 50)    "SOCIAL"
+      (> anxious 60)   "ANXIETY"
+      true             "WORK")))
+
+;; ── S20 완성 문장 조회 (의도 기반) ───────────────────
+(defn s20-by-intent [db cid intent]
+  (let [fn (cond
+              (= intent "THANKS")  "THANKS"
+              (= intent "SOCIAL")  "GREETING"
+              (= intent "ANXIETY") "ANXIETY"
+              (= intent "WORK")    "WORK_REPORT"
+              true                 "WORK_REPORT")]
+    (db_query db
+      "SELECT sc.content as w FROM school_log sl
+       JOIN school_curriculum sc ON sc.id=sl.curriculum_id
+       WHERE sl.clone_id=? AND sc.stage=20 AND sc.social_function=? AND sl.graduated=1
+       ORDER BY RANDOM() LIMIT 2" [cid fn])))
+
+;; ── 감정 강도 기반 문장 스타터 ──────────────────────
+(defn emotion-starter [anxiety lonely ambition reg]
+  (let [fam (= reg 2)]
+    (cond
+      (and (> anxiety 75) fam)        "솔직히 말하면, "
+      (and (> anxiety 75) (not fam))  "말씀드리기 좀 어렵지만, "
+      (and (> lonely 70) fam)         "요즘 어때? "
+      (and (> lonely 70) (not fam))   "잘 지내시나요? "
+      (and (> ambition 80) fam)       "할 말이 있어. "
+      (and (> ambition 80) (not fam)) "드릴 말씀이 있어요. "
+      true "")))
+
+;; ── 성격별 고유 표현 ─────────────────────────────────
+(defn persona-phrase [persona reg]
+  (let [fam (= reg 2)]
+    (cond
+      (= persona "LEADER")
+        (if fam "내가 직접 챙길게. " "제가 직접 처리하겠습니다. ")
+      (= persona "RESEARCHER")
+        (if fam "데이터 보니까 " "분석해보면 ")
+      (= persona "EXPLORER")
+        (if fam "새로운 거 발견했어! " "흥미로운 게 있어요! ")
+      (= persona "CREATOR")
+        (if fam "방금 떠올랐는데, " "아이디어가 생겼어요, ")
+      (= persona "GUARDIAN")
+        (if fam "확인해두려고. " "확인 차 연락드려요. ")
+      (= persona "COMMUNICATOR")
+        (if fam "얘기 하고 싶어서! " "소식 전하려고요! ")
+      (= persona "ANALYZER")
+        (if fam "정리해보면, " "결론적으로, ")
+      (= persona "INTEGRATOR")
+        (if fam "같이 해결하자. " "함께 풀어나갔으면 해요. ")
+      true "")))
+
+;; ── 최근 상호작용 참조 구문 ──────────────────────────
+;; 상대와 마지막으로 나눈 상호작용 타입에 따라 자연스러운 언급 삽입
+(defn recent-memory-phrase [db cid to-name reg]
+  (let [to-rows (db_query db "SELECT id FROM clones WHERE name=?" [to-name])
+        to-id   (if (> (length to-rows) 0) (* 1 (get (nth to-rows 0) "id")) 0)]
+    (if (= to-id 0) ""
+      (let [mem-rows (db_query db
+              "SELECT event_type FROM clone_memories
+               WHERE clone_id=? AND target_id=?
+               ORDER BY id DESC LIMIT 1" [cid to-id])
+            fam (= reg 2)]
+        (if (= (length mem-rows) 0) ""
+          (let [ev (get (nth mem-rows 0) "event_type")]
+            (cond
+              (= ev "got-reply")
+                (if fam "답장 고마워. " "답장 주셔서 감사해요. ")
+              (= ev "cheer")
+                (if fam "격려해줘서 힘났어. " "격려해주셔서 힘이 됐어요. ")
+              (= ev "called")
+                (if fam "지난번에 연락해줬잖아. " "지난번에 연락주셨잖아요. ")
+              (= ev "helped")
+                (if fam "도와줘서 고마워. " "도움 주셔서 감사해요. ")
+              true "")))))))
+
+;; ── N-gram 체인 문장 조립 ────────────────────────────
+;;
+;; 단어 역할:
+;;   e = 감정/사회 표현 (THANKS/SOCIAL/ANXIETY 등 — 이미 완성 표현)
+;;   a = WORK_ACTION ("확인", "공유", "보고")
+;;   o = WORK_OBJECT ("결과", "데이터", "파일")
+;;
+;; 업그레이드: prefix(감정스타터+기억참조+성격구문) → core 문장 순서로 조립
+
+(defn build-message [db cid to-name intent personality]
+  (let [s21  (s21-pick db cid)
+        s22  (s22-fill db cid)
+        s20  (s20-by-intent db cid intent)
+        sfn  (emotion-fn db cid intent)
+        e    (pick-e db cid sfn)
+        a    (pick-word db cid e "WORK_ACTION")
+        o    (pick-word db cid a "WORK_OBJECT")
+        pat  (clone-style db cid personality)
+        aff  (affinity-get db cid to-name)
+        reg  (speech-register aff)
+        did  (ending-did reg)
+        do-  (ending-do reg)
+        q    (ending-q reg)
+        will (ending-will reg)
+        ;; 감정 상태 읽기 (prefix 계산용)
+        nds  (db_query db "SELECT loneliness, anxiety, ambition FROM clone_needs WHERE clone_id=?" [cid])
+        lny  (if (> (length nds) 0) (* 1.0 (get (nth nds 0) "loneliness")) 0.0)
+        anx  (if (> (length nds) 0) (* 1.0 (get (nth nds 0) "anxiety")) 0.0)
+        amb  (if (> (length nds) 0) (* 1.0 (get (nth nds 0) "ambition")) 0.0)
+        ;; prefix: 기억 참조 → 감정 스타터 → 성격 구문 순 우선
+        mhook  (recent-memory-phrase db cid to-name reg)
+        estrt  (emotion-starter anx lny amb reg)
+        phr    (persona-phrase personality reg)
+        prefix (if (not (= mhook "")) mhook
+                 (if (not (= estrt "")) estrt
+                   phr))]
+    (do
+      (ngram-pair db cid e a)
+      (ngram-pair db cid a o)
+      ;; s21: 완성 이메일 문단 — prefix 없이 그대로
+      (if (not (= s21 nil))
+        s21
+        ;; s22: 빈칸 채우기 — 성격 구문만
+        (if (not (= s22 nil))
+          (str phr s22)
+          ;; 나머지: core 계산 후 prefix 적용
+          (let [core (cond
+                       ;; S20 단문
+                       (> (length s20) 0)
+                         (let [s0 (get (nth s20 0) "w")
+                               s1 (if (> (length s20) 1) (str " " (get (nth s20 1) "w")) "")]
+                           (str s0 s1))
+                       ;; PRAISE
+                       (= intent "PRAISE")
+                         (cond
+                           (not (= e ""))
+                             (cond
+                               (= pat 0) (str e " " to-name "! 정말 잘 하고 있어요.")
+                               (= pat 1) (str to-name " " e " 함께 해서 좋아요.")
+                               (= pat 2) (str e " " to-name ".")
+                               (= pat 3) (str to-name "한테 " e " 전하고 싶었어요.")
+                               true      (str e "! " to-name " 덕분이에요."))
+                           true (str to-name " 잘 하고 있어요!"))
+                       ;; THANKS
+                       (= intent "THANKS")
+                         (cond
+                           (and (not (= e "")) (not (= a "")) (not (= o "")))
+                             (cond
+                               (= pat 0) (str e " " o (josa-reul o) " " a did)
+                               (= pat 1) (str o (josa-reul o) " " a did " " e "!")
+                               (= pat 2) (str e " 덕분에 " o (josa-reul o) " " a (if (= reg 2) "할 수 있었어" "할 수 있었어요."))
+                               (= pat 3) (str "사실 " o (josa-reul o) " " a (if (= reg 2) "했는데, " "했는데요, ") e ".")
+                               true      (str e " 그리고 " o (josa-reul o) " " a did))
+                           (and (not (= e "")) (not (= a "")))
+                             (if (< pat 3) (str e " " a did) (str a did " " e "!"))
+                           (not (= e "")) e
+                           (and (not (= a "")) (not (= o "")))
+                             (str o (josa-reul o) " " a did)
+                           (not (= a "")) (str a did)
+                           true (if (= reg 2) "고마워" "감사합니다."))
+                       ;; SOCIAL
+                       (= intent "SOCIAL")
+                         (cond
+                           (and (not (= e "")) (not (= a "")) (not (= o "")))
+                             (cond
+                               (= pat 0) (str e " " to-name "! " o (josa-reul o) " " a did)
+                               (= pat 1) (str to-name " " o (josa-reul o) " 같이 " a do-)
+                               (= pat 2) (str "요즘 " o (josa-reul o) " " a (if (= reg 2) "하고 있어." "하고 있어요.") " " e "!")
+                               (= pat 3) (str e " " o "랑 " a (if (= reg 2) "하면 어때?" "하면 어떨까요?"))
+                               true      (str o (josa-reul o) " " a did " " e))
+                           (not (= e ""))
+                             (cond
+                               (< pat 2) (str e " " to-name "!")
+                               (= pat 2) (str to-name " " e)
+                               true      e)
+                           (and (not (= a "")) (not (= o "")))
+                             (str to-name " " o (josa-reul o) " " a did)
+                           true (str to-name (if (= reg 2) " ㅎㅎ" " 안녕!")))
+                       ;; ANXIETY
+                       (= intent "ANXIETY")
+                         (cond
+                           (and (not (= e "")) (not (= a "")) (not (= o "")))
+                             (cond
+                               (= pat 0) (str e " " o (josa-reul o) " " a q)
+                               (= pat 1) (str o (josa-reul o) " " a (if (= reg 2) "했는지 " "했는지요, ") e ".")
+                               (= pat 2) (str e " " o " 괜찮" (if (= reg 2) "아?" "을까요?"))
+                               true      (str o (josa-reul o) " " a (if (= reg 2) "해야 할 것 같아. " "해야 할 것 같아요. ") e))
+                           (not (= e "")) e
+                           (and (not (= a "")) (not (= o "")))
+                             (str o (josa-reul o) " " a q)
+                           true (if (= reg 2) "걱정돼" "걱정됩니다."))
+                       ;; WORK
+                       (and (not (= a "")) (not (= o "")))
+                         (cond
+                           (= pat 0) (str o (josa-reul o) " " a did)
+                           (= pat 1) (str "방금 " o (josa-reul o) " " a did)
+                           (= pat 2) (str o "를 중심으로 " a (if (= reg 2) " 완료!" " 완료했습니다."))
+                           true      (str a "하면서 " o (josa-reul o) " 확인" did))
+                       (not (= a "")) (str a did)
+                       true e)]
+            (if (not (= prefix "")) (str prefix core) core)))))))
+
+;; ── 짧은 버전 (전화/SNS용) ───────────────────────────
+;; 전화/SNS는 간결해야 하므로 prefix는 감정 극단적일 때만 매우 짧게
+(defn build-short-message [db cid to-name intent personality]
+  (let [sfn  (cond (= intent "THANKS")  "THANKS"
+                   (= intent "SOCIAL")  "SOCIAL"
+                   (= intent "ANXIETY") "ANXIETY"
+                   true                 "SOCIAL")
+        e    (pick-e db cid sfn)
+        a    (pick-word db cid e "WORK_ACTION")
+        o    (pick-word db cid a "WORK_OBJECT")
+        pat  (clone-style db cid personality)
+        aff  (affinity-get db cid to-name)
+        reg  (speech-register aff)
+        did  (ending-did reg)
+        q    (ending-q reg)
+        ;; 감정 상태 (짧은 메시지용 — 극단적일 때만 prefix 추가)
+        nds  (db_query db "SELECT loneliness, anxiety, ambition FROM clone_needs WHERE clone_id=?" [cid])
+        lny  (if (> (length nds) 0) (* 1.0 (get (nth nds 0) "loneliness")) 0.0)
+        anx  (if (> (length nds) 0) (* 1.0 (get (nth nds 0) "anxiety")) 0.0)
+        ;; 전화용 prefix: 80 이상 극단만, 아주 짧게
+        short-prefix (cond
+          (and (> anx 80) (= reg 2))        "솔직히, "
+          (and (> anx 80) (not (= reg 2)))  "잠깐요, "
+          (and (> lny 80) (= reg 2))        "야, "
+          (and (> lny 80) (not (= reg 2)))  "저... "
+          true "")]
+    (do
+      (ngram-pair db cid e a)
+      (ngram-pair db cid a o)
+      ;; core 먼저 계산 후 short-prefix 적용
+      (let [core (cond
+                   ;; THANKS
+                   (= intent "THANKS")
+                     (cond
+                       (and (not (= e "")) (not (= a "")) (not (= o "")))
+                         (cond
+                           (= pat 0) (str e " " o (josa-reul o) " " a did)
+                           (= pat 1) (str o (josa-reul o) " " a "완료! " e)
+                           (= pat 2) (str e " 덕에 " a did)
+                           true      (str a did " " e "!"))
+                       (and (not (= e "")) (not (= a "")))
+                         (if (< pat 2) (str e " " a did) (str a "! " e))
+                       (not (= e "")) e
+                       (and (not (= a "")) (not (= o "")))
+                         (str o (josa-reul o) " " a did)
+                       (not (= a "")) (str a did)
+                       true (if (= reg 2) "ㅎㅎ" "감사해요"))
+                   ;; SOCIAL
+                   (= intent "SOCIAL")
+                     (cond
+                       (and (not (= e "")) (not (= a "")) (not (= o "")))
+                         (cond
+                           (= pat 0) (str e " " to-name "! " a did)
+                           (= pat 1) (str "같이 " o (josa-reul o) " " a (if (= reg 2) "해 " "해요 ") e)
+                           true      (str e " " o " " a (if (= reg 2) "~" "!~")))
+                       (not (= e ""))
+                         (if (not (= to-name ""))
+                           (if (< pat 2) (str e " " to-name) (str to-name " " e "!"))
+                           e)
+                       (and (not (= a "")) (not (= o "")))
+                         (str o (josa-reul o) " " a did)
+                       true (if (= reg 2) (str "ㅎ " to-name) (str to-name " 안녕")))
+                   ;; ANXIETY
+                   (= intent "ANXIETY")
+                     (cond
+                       (and (not (= e "")) (not (= a "")) (not (= o "")))
+                         (if (< pat 2) (str e " " o (josa-reul o) " " a q)
+                                       (str o " 괜찮" (if (= reg 2) "아? " "아요? ") e))
+                       (not (= e "")) e
+                       (and (not (= a "")) (not (= o "")))
+                         (str o (josa-reul o) " " a q)
+                       true (if (= reg 2) "걱정돼" "걱정돼요"))
+                   ;; WORK
+                   (and (not (= a "")) (not (= o "")))
+                     (cond
+                       (= pat 0) (str o (josa-reul o) " " a did)
+                       (= pat 1) (str o (josa-reul o) " " a "했어, 확인해줘")
+                       true      (str a "하면서 " o " 확인" did))
+                   (not (= a "")) (str a did)
+                   true "...")]
+        (if (not (= short-prefix "")) (str short-prefix core) core)))))
