@@ -110,6 +110,24 @@
     (= tier "standard") HUNGER-SAT-STANDARD  ;; 30틱
     HUNGER-SAT-CHEAP))                        ;; 10틱
 
+;; ── 무료 급식 (잔고 0일 때만) ───────────────────────────
+;; hunger 10%만 채움 — 버티는 수준
+(defn food-welfare [db cid cname tick-count]
+  (let [tick-day (food-today tick-count)
+        meal     (food-meal-of tick-count)]
+    (do
+      (db_insert db "food_log" {
+        "clone_id"  cid
+        "meal_type" meal
+        "menu_name" "무료급식 (배식소)"
+        "price"     0
+        "tick_day"  tick-day
+        "eaten_at"  (now_iso)
+      })
+      (needs-satisfy db cid "hunger" 10.0)   ;; 10%만 채움
+      (needs-raise   db cid "anxiety" 5.0)   ;; 급식받는 굴욕 → 불안 추가
+      (println (str "  [🥣급식] " cname " 배식소: 무료급식 (hunger 10% 충전)")))))
+
 ;; ── 자율 식사 실행 ───────────────────────────────────────
 ;; 조건: hunger >= EAT-THRESHOLD (70) 일 때만 먹음
 (defn food-eat-one [db clone tick-count]
@@ -117,44 +135,44 @@
         cname    (get clone "name")
         persona  (get clone "personality")
         balance  (* 1.0 (get clone "balance"))
-        ;; 현재 배고픔 확인
         needs    (db_query db "SELECT hunger FROM clone_needs WHERE clone_id=?" [cid])
         hunger   (if (> (length needs) 0) (* 1.0 (get (nth needs 0) "hunger")) 0.0)]
     (if (< hunger EAT-THRESHOLD)
       nil  ;; 아직 배 안 고픔 → 패스
-      (let [tick-day  (food-today tick-count)
-            meal      (food-meal-of tick-count)   ;; 로그용 시간대 레이블
-            tier      (food-tier persona balance)
-            menu      (food-menu meal tier)
-            price     (food-price tier)
-            ;; 잔고 부족 → 저렴 하향
-            real-tier  (if (< balance price) "cheap" tier)
-            real-menu  (if (< balance price) (food-menu meal "cheap") menu)
-            real-price (food-price real-tier)
-            sat        (hunger-sat real-tier)]
-        (do
-          (db_exec db "UPDATE clones SET balance = MAX(0, balance - ?) WHERE id=?" [real-price cid])
-          (db_insert db "food_log" {
-            "clone_id"  cid
-            "meal_type" meal
-            "menu_name" real-menu
-            "price"     real-price
-            "tick_day"  tick-day
-            "eaten_at"  (now_iso)
-          })
-          ;; 배고픔 만족: 가격에 비례 (cheap=10틱, standard=30틱, premium=50틱)
-          (needs-satisfy db cid "hunger"  (* 1.0 sat))
-          (needs-satisfy db cid "anxiety"  3.0)
-          (needs-satisfy db cid "rest"     4.0)
-          (needs-raise   db cid "fun" (cond (= real-tier "premium") 15.0 (= real-tier "standard") 8.0 3.0))
-          ;; 잔고 부족 하향 → 불안 추가
-          (if (and (not (= real-tier tier)) (not (= tier "cheap")))
-            (do
-              (needs-raise db cid "anxiety" 10.0)
-              (println (str "  [🍜식사] " cname " " (food-meal-label meal) ": " real-menu
-                            " " real-price "원 (" sat "틱분, 잔고부족 하향 😞)")))
-            (println (str "  [🍽️식사] " cname " " (food-meal-label meal) ": " real-menu
-                          " " real-price "원 (" sat "틱 포만)"))))))))
+      ;; 잔고 0 → 무료 급식 (hunger 10%만)
+      (if (<= balance 0)
+        (food-welfare db cid cname tick-count)
+        (let [tick-day  (food-today tick-count)
+              meal      (food-meal-of tick-count)
+              tier      (food-tier persona balance)
+              menu      (food-menu meal tier)
+              price     (food-price tier)
+              ;; 잔고 부족 → 저렴 하향
+              real-tier  (if (< balance price) "cheap" tier)
+              real-menu  (if (< balance price) (food-menu meal "cheap") menu)
+              real-price (food-price real-tier)
+              sat        (hunger-sat real-tier)]
+          (do
+            (db_exec db "UPDATE clones SET balance = MAX(0, balance - ?) WHERE id=?" [real-price cid])
+            (db_insert db "food_log" {
+              "clone_id"  cid
+              "meal_type" meal
+              "menu_name" real-menu
+              "price"     real-price
+              "tick_day"  tick-day
+              "eaten_at"  (now_iso)
+            })
+            (needs-satisfy db cid "hunger"  (* 1.0 sat))
+            (needs-satisfy db cid "anxiety"  3.0)
+            (needs-satisfy db cid "rest"     4.0)
+            (needs-raise   db cid "fun" (cond (= real-tier "premium") 15.0 (= real-tier "standard") 8.0 3.0))
+            (if (and (not (= real-tier tier)) (not (= tier "cheap")))
+              (do
+                (needs-raise db cid "anxiety" 10.0)
+                (println (str "  [🍜식사] " cname " " (food-meal-label meal) ": " real-menu
+                              " " real-price "원 (" sat "틱분, 잔고부족 하향 😞)")))
+              (println (str "  [🍽️식사] " cname " " (food-meal-label meal) ": " real-menu
+                            " " real-price "원 (" sat "틱 포만)")))))))))
 
 ;; ── 전체 클론 식사 틱 ──────────────────────────────────────
 (defn food-tick [db clones]
