@@ -1,10 +1,11 @@
-;; food-store.fl — 식당 시스템 v1
+;; food-store.fl — 식당 시스템 v2
 ;; 하루 3끼 강제 식사 (breakfast / lunch / dinner)
-;; 메뉴: 고급=1000원 / 보통=500원 / 저렴=100원
-;; 1 village-day = 300틱 (30s/틱 → 2.5시간 실시간)
+;; 메뉴: 고급=50,000원 / 보통=15,000원 / 저렴=5,000원
+;; 1 village-day = 90틱 (30s/틱 → 45분 실시간)
+;; 1끼니 = 30틱 (15분 실시간)
 
-(define MEAL-WINDOW 100)    ;; 끼니당 틱 범위 (0~99=아침, 100~199=점심, 200~299=저녁)
-(define VILLAGE-DAY 300)    ;; 하루 틱 수
+(define MEAL-WINDOW 30)     ;; 끼니당 틱 범위 (0~29=아침, 30~59=점심, 60~89=저녁)
+(define VILLAGE-DAY 90)     ;; 하루 틱 수
 
 ;; ── 테이블 ──────────────────────────────────────────────
 (defn food-ensure-tables [db]
@@ -61,8 +62,8 @@
 ;; ── 메뉴 + 가격 선택 (성격 + 잔고 기반) ──────────────────
 (defn food-tier [personality balance]
   (cond
-    (< balance 500)                     "cheap"   ;; 잔고 거의 없음 → 무조건 저렴
-    (< balance 3000)                    "cheap"
+    (< balance 5000)                    "cheap"   ;; 잔고 거의 없음 → 무조건 저렴
+    (< balance 30000)                   "cheap"   ;; 한 끼 고급 못 낼 정도면 저렴
     (= personality "GUARDIAN")          "cheap"   ;; 절약형
     (= personality "RESEARCHER")        "cheap"   ;; 검소형
     (= personality "ANALYZER")          "standard"
@@ -94,9 +95,9 @@
 
 (defn food-price [tier]
   (cond
-    (= tier "premium")  1000
-    (= tier "standard") 500
-    100))
+    (= tier "premium")  50000
+    (= tier "standard") 15000
+    5000))
 
 ;; ── 식사 실행 ────────────────────────────────────────────
 (defn food-eat-one [db clone tick-count]
