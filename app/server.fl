@@ -1277,6 +1277,64 @@
 
 (server_get "/compare/:id1/:id2" "handle-compare")
 
+(defn handle-compare-extra [req]
+  (let [id1 (server_req_param req "id1")
+        id2 (server_req_param req "id2")
+        ;; A→B, B→A 관계 강도
+        ab-score (nth (db_query DB
+          "SELECT COALESCE(SUM(weight),0) s FROM clone_memories
+           WHERE clone_id=? AND target_id=?" [id1 id2]) 0)
+        ba-score (nth (db_query DB
+          "SELECT COALESCE(SUM(weight),0) s FROM clone_memories
+           WHERE clone_id=? AND target_id=?" [id2 id1]) 0)
+        ;; A→B 직접 메시지 (최근 6개)
+        ab-msgs (db_query DB
+          "SELECT m.body, m.channel, ca.name from_name, cb.name to_name
+           FROM messages m
+           JOIN clones ca ON ca.id=m.from_id
+           JOIN clones cb ON cb.id=m.to_id
+           WHERE (m.from_id=? AND m.to_id=?) OR (m.from_id=? AND m.to_id=?)
+           ORDER BY m.id DESC LIMIT 8" [id1 id2 id2 id1])
+        ;; A 어휘 TOP 8 (가장 많이 쌓인 다음 단어)
+        vocab-a (db_query DB
+          "SELECT next_word word, SUM(count) cnt
+           FROM school_ngram WHERE clone_id=?
+           GROUP BY next_word ORDER BY cnt DESC LIMIT 8" [id1])
+        ;; B 어휘 TOP 8
+        vocab-b (db_query DB
+          "SELECT next_word word, SUM(count) cnt
+           FROM school_ngram WHERE clone_id=?
+           GROUP BY next_word ORDER BY cnt DESC LIMIT 8" [id2])
+        ;; A 감정 궤적 (최근 10틱 delta)
+        traj-a (db_query DB
+          "SELECT tick, lone_delta, anxi_delta, ambi_delta
+           FROM clone_self_log WHERE clone_id=?
+           ORDER BY id DESC LIMIT 10" [id1])
+        ;; B 감정 궤적
+        traj-b (db_query DB
+          "SELECT tick, lone_delta, anxi_delta, ambi_delta
+           FROM clone_self_log WHERE clone_id=?
+           ORDER BY id DESC LIMIT 10" [id2])
+        ;; A 발신 총량
+        sent-a (nth (db_query DB
+          "SELECT COUNT(*) c FROM messages WHERE from_id=?" [id1]) 0)
+        ;; B 발신 총량
+        sent-b (nth (db_query DB
+          "SELECT COUNT(*) c FROM messages WHERE from_id=?" [id2]) 0)]
+    (server_json {
+      "ab_score"  (get ab-score "s")
+      "ba_score"  (get ba-score "s")
+      "messages"  ab-msgs
+      "vocab_a"   vocab-a
+      "vocab_b"   vocab-b
+      "traj_a"    traj-a
+      "traj_b"    traj-b
+      "sent_a"    (get sent-a "c")
+      "sent_b"    (get sent-b "c")
+    })))
+
+(server_get "/compare/extra/:id1/:id2" "handle-compare-extra")
+
 (server_get "/observe/snapshot"  "handle-observe-snapshot")
 (server_get "/observe/gini"      "handle-observe-gini")
 (server_get "/observe/isolation" "handle-observe-isolation")

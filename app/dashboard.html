@@ -704,34 +704,76 @@
 
 <!-- 비교 탭 -->
 <div id="tab-compare" class="tab-panel">
-<div style="padding:16px;max-width:1200px;margin:0 auto">
+<div style="padding:16px;max-width:1400px;margin:0 auto">
 
-  <!-- 클론 선택 -->
-  <div style="display:flex;align-items:center;gap:12px;background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 18px;margin-bottom:16px">
-    <span style="font-size:12px;color:var(--muted);font-weight:700">클론 선택</span>
-    <select id="cmp-a" style="background:var(--bg);border:1px solid var(--border);color:var(--text);padding:5px 10px;border-radius:6px;font-size:13px"></select>
-    <span style="color:var(--muted)">vs</span>
-    <select id="cmp-b" style="background:var(--bg);border:1px solid var(--border);color:var(--text);padding:5px 10px;border-radius:6px;font-size:13px"></select>
-    <button id="cmp-btn" style="background:#6366f1;color:#fff;border:none;padding:6px 16px;border-radius:6px;cursor:pointer;font-size:13px;font-weight:600">비교하기</button>
-    <span id="cmp-gap-badge" style="font-size:11px;color:var(--muted)"></span>
+  <!-- 클론 선택 바 -->
+  <div style="display:flex;align-items:center;gap:12px;background:var(--card);border:1px solid var(--border);border-radius:10px;padding:12px 18px;margin-bottom:16px">
+    <span style="font-size:12px;color:var(--muted);font-weight:700;white-space:nowrap">클론 선택</span>
+    <select id="cmp-a" style="background:var(--bg);border:1px solid var(--border);color:var(--text);padding:5px 10px;border-radius:6px;font-size:13px;flex:1"></select>
+    <span style="color:var(--muted);font-weight:700">vs</span>
+    <select id="cmp-b" style="background:var(--bg);border:1px solid var(--border);color:var(--text);padding:5px 10px;border-radius:6px;font-size:13px;flex:1"></select>
+    <button id="cmp-btn" style="background:#6366f1;color:#fff;border:none;padding:6px 16px;border-radius:6px;cursor:pointer;font-size:13px;font-weight:600;white-space:nowrap">🔬 비교하기</button>
+    <span id="cmp-gap-badge" style="font-size:11px;color:var(--muted);white-space:nowrap"></span>
   </div>
 
   <!-- 비교 결과 -->
   <div id="cmp-result" style="display:none">
-    <!-- 헤더 -->
-    <div style="display:grid;grid-template-columns:1fr 60px 1fr;gap:8px;margin-bottom:12px">
-      <div id="cmp-head-a" style="background:var(--card);border:1px solid var(--border);border-radius:8px;padding:12px 16px"></div>
-      <div style="display:flex;align-items:center;justify-content:center;color:var(--muted);font-weight:700">vs</div>
-      <div id="cmp-head-b" style="background:var(--card);border:1px solid var(--border);border-radius:8px;padding:12px 16px"></div>
+
+    <!-- ① 헤더 카드 — A / 관계지수 / B -->
+    <div style="display:grid;grid-template-columns:1fr auto 1fr;gap:10px;margin-bottom:12px;align-items:stretch">
+      <div id="cmp-head-a" style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 18px;border-top:3px solid #6366f1"></div>
+      <!-- 관계 지수 -->
+      <div id="cmp-relation" style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:12px 16px;min-width:120px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px"></div>
+      <div id="cmp-head-b" style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 18px;border-top:3px solid #22c55e"></div>
     </div>
 
-    <!-- 욕구 비교 -->
+    <!-- ② 욕구 비교 (미러 바) -->
     <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 18px;margin-bottom:12px">
       <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:12px">🧠 욕구 비교</div>
       <div id="cmp-needs"></div>
     </div>
 
-    <!-- 학교 + 시험 -->
+    <!-- ③ 채널 분포 + 발신량 -->
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px">
+      <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 18px">
+        <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:10px">📡 채널 분포</div>
+        <div id="cmp-channels"></div>
+      </div>
+      <!-- ④ A↔B 직접 대화 이력 -->
+      <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 18px">
+        <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:10px">💬 직접 대화 이력</div>
+        <div id="cmp-chat"></div>
+      </div>
+    </div>
+
+    <!-- ⑤ 어휘 비교 -->
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px">
+      <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 18px">
+        <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:10px">📚 어휘 특성 (A)</div>
+        <div id="cmp-vocab-a"></div>
+      </div>
+      <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 18px">
+        <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:10px">📚 어휘 특성 (B)</div>
+        <div id="cmp-vocab-b"></div>
+      </div>
+    </div>
+
+    <!-- ⑥ 감정 궤적 미니 차트 -->
+    <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 18px;margin-bottom:12px">
+      <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:10px">📈 감정 delta 궤적 (최근 10틱)</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
+        <div>
+          <div style="font-size:11px;color:#6366f1;margin-bottom:6px;font-weight:600" id="cmp-traj-label-a"></div>
+          <canvas id="cmp-traj-a" height="80"></canvas>
+        </div>
+        <div>
+          <div style="font-size:11px;color:#22c55e;margin-bottom:6px;font-weight:600" id="cmp-traj-label-b"></div>
+          <canvas id="cmp-traj-b" height="80"></canvas>
+        </div>
+      </div>
+    </div>
+
+    <!-- ⑦ 학교 + 관계 패턴 -->
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px">
       <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 18px">
         <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:10px">🏫 학교 진도</div>
@@ -743,29 +785,26 @@
       </div>
     </div>
 
-    <!-- 자기루프 흐름 -->
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px">
+    <!-- ⑧ 자기루프 + 존재성 -->
+    <div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:12px">
       <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 18px">
-        <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:8px">🔄 자기루프 흐름 (A)</div>
+        <div style="font-size:11px;font-weight:700;color:var(--muted);margin-bottom:8px">🔄 자기루프 (A)</div>
         <div id="cmp-self-a"></div>
       </div>
       <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 18px">
-        <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:8px">🔄 자기루프 흐름 (B)</div>
+        <div style="font-size:11px;font-weight:700;color:var(--muted);margin-bottom:8px">🔄 자기루프 (B)</div>
         <div id="cmp-self-b"></div>
       </div>
-    </div>
-
-    <!-- 존재성 비교 -->
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
       <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 18px">
-        <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:8px">🧬 존재성 A</div>
+        <div style="font-size:11px;font-weight:700;color:var(--muted);margin-bottom:8px">🧬 존재성 A</div>
         <div id="cmp-identity-a"></div>
       </div>
       <div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 18px">
-        <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:8px">🧬 존재성 B</div>
+        <div style="font-size:11px;font-weight:700;color:var(--muted);margin-bottom:8px">🧬 존재성 B</div>
         <div id="cmp-identity-b"></div>
       </div>
     </div>
+
   </div>
 
 </div>
@@ -1973,83 +2012,197 @@ async function runCompare() {
   document.getElementById('cmp-result').style.display = 'none';
   document.getElementById('cmp-gap-badge').textContent = '불러오는 중...';
 
-  const d = await fetch(API + '/compare/' + id1 + '/' + id2).then(r=>r.json());
+  const [d, ex] = await Promise.all([
+    fetch(API + '/compare/' + id1 + '/' + id2).then(r=>r.json()),
+    fetch(API + '/compare/extra/' + id1 + '/' + id2).then(r=>r.json()),
+  ]);
   const a = d.a, b = d.b, div = d.divergence || {};
 
   const STAGE_LBL = {10:'초등1',11:'초등2',12:'초등3',20:'중등1',21:'중등2',22:'중등3',30:'고등1',31:'고등2',32:'고등3',99:'졸업'};
   const FAIL_C = {'학업성취도':'#ff6b6b','피로도':'#ffaa44','관계':'#c084fc','시간':'#60a5fa','강도':'#34d399','운':'#94a3b8'};
+  const chIco = {phone:'📞', email:'📧', sns:'📢'};
 
   const gap = Math.round(div.total_gap || 0);
   const gapCol = gap > 60 ? '#ef4444' : gap > 30 ? '#f59e0b' : '#22c55e';
   document.getElementById('cmp-gap-badge').innerHTML =
     `분화도 <b style="color:${gapCol}">${gap}</b>점 ${gap>60?'🔥 크게 달라짐':gap>30?'⚡ 조금 달라짐':'🌱 비슷한 궤도'}`;
 
-  // 헤더
+  // ① 헤더
   const headHtml = (p) => {
-    const c = p.clone || {}, n = p.needs || {}, sc = p.school || {};
+    const c = p.clone || {}, sc = p.school || {};
     const stLabel = STAGE_LBL[sc.cur_stage] || 'Stage'+sc.cur_stage;
+    const stCol = sc.cur_stage<=12?'#f59e0b':sc.cur_stage<=22?'#3b82f6':sc.cur_stage<=32?'#10b981':'#a855f7';
+    const fat = Math.round(p.fatigue||0);
+    const fatCol = fat>70?'#ef4444':fat>40?'#f59e0b':'#22c55e';
     return `
       <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
         <span class="persona-badge p-${c.personality}">${PERSONA_SHORT[c.personality]||c.personality}</span>
         <span style="font-weight:700;font-size:15px">${c.name}</span>
       </div>
-      <div style="font-size:12px;color:var(--muted)">
-        ${fmtNum(c.points)}pt · ${fmtNum(Math.floor(c.balance||0))}원
-      </div>
-      <div style="font-size:11px;margin-top:4px">
-        <span style="color:#f59e0b">${stLabel}</span>
-        <span style="color:var(--muted)"> · 졸업 ${sc.grad_cnt||0}개</span>
-        <span style="color:#94a3b8"> · 피로 ${Math.round(p.fatigue||0)}%</span>
+      <div style="font-size:12px;color:var(--muted);margin-bottom:6px">${fmtNum(c.points)}pt · ${fmtNum(Math.floor(c.balance||0))}원</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <span style="font-size:11px;background:${stCol}22;color:${stCol};padding:2px 7px;border-radius:10px">${stLabel}</span>
+        <span style="font-size:11px;background:#1e293b;color:${fatCol};padding:2px 7px;border-radius:10px">피로 ${fat}%</span>
+        <span style="font-size:11px;background:#1e293b;color:#94a3b8;padding:2px 7px;border-radius:10px">졸업 ${sc.grad_cnt||0}개</span>
       </div>`;
   };
   document.getElementById('cmp-head-a').innerHTML = headHtml(a);
   document.getElementById('cmp-head-b').innerHTML = headHtml(b);
 
-  // 욕구 비교
+  // 관계 지수 (중간 카드)
+  const abS = ex.ab_score||0, baS = ex.ba_score||0;
+  const relCol = (v) => v > 500 ? '#22c55e' : v > 100 ? '#f59e0b' : v < 0 ? '#ef4444' : '#64748b';
+  document.getElementById('cmp-relation').innerHTML = `
+    <div style="font-size:10px;color:var(--muted);font-weight:700;letter-spacing:.06em;text-transform:uppercase;margin-bottom:4px">A→B</div>
+    <div style="font-size:20px;font-weight:900;color:${relCol(abS)}">${abS > 0 ? '+' : ''}${fmtNum(abS)}</div>
+    <div style="font-size:10px;color:var(--muted);margin:6px 0 4px">B→A</div>
+    <div style="font-size:20px;font-weight:900;color:${relCol(baS)}">${baS > 0 ? '+' : ''}${fmtNum(baS)}</div>
+    <div style="font-size:9px;color:var(--muted);margin-top:8px">관계 가중치</div>`;
+
+  // ② 욕구 미러 바
   const NEEDS_DEF = [
-    {key:'loneliness', label:'외로움', cls:'need-lon'},
-    {key:'anxiety',    label:'불안',   cls:'need-anx'},
-    {key:'ambition',   label:'야망',   cls:'need-amb'},
-    {key:'curiosity',  label:'호기심', cls:'need-cur'},
-    {key:'rest',       label:'휴식',   cls:'need-rst'},
+    {key:'loneliness', label:'외로움', color:'#8b5cf6'},
+    {key:'anxiety',    label:'불안',   color:'#ef4444'},
+    {key:'ambition',   label:'야망',   color:'#f59e0b'},
+    {key:'curiosity',  label:'호기심', color:'#3b82f6'},
+    {key:'rest',       label:'휴식',   color:'#10b981'},
   ];
   const an = a.needs || {}, bn = b.needs || {};
   document.getElementById('cmp-needs').innerHTML = NEEDS_DEF.map(nd => {
     const va = Math.round(an[nd.key]||0), vb = Math.round(bn[nd.key]||0);
     const diff = va - vb;
-    const diffCol = Math.abs(diff) > 20 ? (diff>0?'#ef4444':'#3b82f6') : '#64748b';
-    return `<div style="display:grid;grid-template-columns:1fr 60px 1fr;gap:6px;align-items:center;margin-bottom:8px">
+    const diffCol = Math.abs(diff) > 20 ? (diff>0?'#ef4444':'#3b82f6') : '#475569';
+    return `<div style="display:grid;grid-template-columns:1fr 80px 1fr;gap:6px;align-items:center;margin-bottom:10px">
       <div>
-        <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:2px">
-          <span style="color:var(--muted)">${nd.label}</span><span style="font-weight:700">${va}%</span>
+        <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:3px">
+          <span style="color:var(--muted)">${nd.label}</span><span style="font-weight:700;color:#c7d2fe">${va}</span>
         </div>
-        <div style="background:var(--border);border-radius:3px;height:6px">
-          <div class="${nd.cls}" style="width:${va}%;height:100%;border-radius:3px"></div>
+        <div style="background:var(--border);border-radius:3px;height:8px">
+          <div style="width:${va}%;height:100%;border-radius:3px;background:${nd.color};opacity:.85"></div>
         </div>
       </div>
-      <div style="text-align:center;font-size:11px;font-weight:700;color:${diffCol}">${diff>0?'+':''}${diff}</div>
+      <div style="text-align:center">
+        <div style="font-size:13px;font-weight:800;color:${diffCol}">${diff>0?'+':''}${diff}</div>
+        <div style="font-size:9px;color:var(--muted)">${Math.abs(diff)>30?'큰 차이':Math.abs(diff)>10?'차이 있음':'비슷'}</div>
+      </div>
       <div>
-        <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:2px">
-          <span style="color:var(--muted)">${nd.label}</span><span style="font-weight:700">${vb}%</span>
+        <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:3px">
+          <span style="font-weight:700;color:#bbf7d0">${vb}</span><span style="color:var(--muted)">${nd.label}</span>
         </div>
-        <div style="background:var(--border);border-radius:3px;height:6px">
-          <div class="${nd.cls}" style="width:${vb}%;height:100%;border-radius:3px"></div>
+        <div style="background:var(--border);border-radius:3px;height:8px;display:flex;justify-content:flex-end">
+          <div style="width:${vb}%;height:100%;border-radius:3px;background:${nd.color};opacity:.65"></div>
         </div>
       </div>
     </div>`;
   }).join('');
 
-  // 학교 + 시험
-  const schoolHtml = (p, label) => {
-    const sc = p.school || {}, ex = p.exams || [];
+  // ③ 채널 분포 시각화
+  const chHtml = (p, sentTotal, color) => {
+    const ch = p.ch_dist || [];
+    const total = ch.reduce((s,c)=>s+(c.cnt||0),0)||1;
+    const bars = ['phone','email','sns'].map(chk => {
+      const row = ch.find(c=>c.channel===chk) || {cnt:0};
+      const pct = Math.round(row.cnt/total*100);
+      return `<div style="margin-bottom:6px">
+        <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:2px">
+          <span>${chIco[chk]} ${chk}</span><span style="color:${color}">${pct}%</span>
+        </div>
+        <div style="background:var(--border);height:7px;border-radius:3px">
+          <div style="width:${pct}%;height:100%;border-radius:3px;background:${color};opacity:.8"></div>
+        </div>
+      </div>`;
+    }).join('');
+    return `<div style="font-size:11px;color:var(--muted);margin-bottom:8px;font-weight:600">${p.clone&&p.clone.name} — 총 ${fmtNum(sentTotal)}건</div>${bars}`;
+  };
+  document.getElementById('cmp-channels').innerHTML =
+    chHtml(a, ex.sent_a||0, '#6366f1') +
+    '<hr style="border-color:var(--border);margin:10px 0">' +
+    chHtml(b, ex.sent_b||0, '#22c55e');
+
+  // ④ A↔B 직접 대화 이력
+  const msgs = ex.messages || [];
+  if (msgs.length === 0) {
+    document.getElementById('cmp-chat').innerHTML = '<span style="color:var(--muted);font-size:11px">직접 대화 없음</span>';
+  } else {
+    const nameA = (a.clone||{}).name, nameB = (b.clone||{}).name;
+    document.getElementById('cmp-chat').innerHTML = msgs.map(m => {
+      const isAb = m.from_name === nameA;
+      const col = isAb ? '#818cf8' : '#34d399';
+      const dir = isAb ? `<span style="color:#818cf8">A</span>→<span style="color:#34d399">B</span>` : `<span style="color:#34d399">B</span>→<span style="color:#818cf8">A</span>`;
+      return `<div style="padding:5px 8px;border-left:2px solid ${col};margin-bottom:5px;background:#0f172a;border-radius:0 4px 4px 0">
+        <div style="font-size:10px;color:var(--muted);margin-bottom:2px">${dir} ${chIco[m.channel]||m.channel}</div>
+        <div style="font-size:11px;color:#d1d5db;line-height:1.4">${(m.body||'').substring(0,60)}${(m.body||'').length>60?'…':''}</div>
+      </div>`;
+    }).join('');
+  }
+
+  // ⑤ 어휘 비교
+  const vocabHtml = (words) => {
+    if (!words || !words.length) return '<span style="color:var(--muted);font-size:11px">어휘 없음</span>';
+    const max = words[0].cnt || 1;
+    return words.map((w, i) => {
+      const pct = Math.round((w.cnt||0)/max*100);
+      const col = i===0?'#f59e0b':i<3?'#60a5fa':'#475569';
+      return `<div style="display:flex;align-items:center;gap:6px;margin-bottom:5px">
+        <span style="font-size:10px;color:var(--muted);width:14px;text-align:right">${i+1}</span>
+        <div style="flex:1">
+          <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:2px">
+            <span style="color:#e2e8f0">${w.word}</span><span style="color:${col}">${fmtNum(w.cnt)}</span>
+          </div>
+          <div style="background:var(--border);height:4px;border-radius:2px">
+            <div style="width:${pct}%;height:100%;border-radius:2px;background:${col}"></div>
+          </div>
+        </div>
+      </div>`;
+    }).join('');
+  };
+  document.getElementById('cmp-vocab-a').innerHTML = vocabHtml(ex.vocab_a);
+  document.getElementById('cmp-vocab-b').innerHTML = vocabHtml(ex.vocab_b);
+
+  // ⑥ 감정 delta 궤적 미니 차트
+  const drawTraj = (canvasId, traj) => {
+    const canvas = document.getElementById(canvasId);
+    if (!canvas) return;
+    const W = canvas.offsetWidth || 400; canvas.width = W;
+    const H = 80; canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, W, H);
+    if (!traj || !traj.length) { ctx.fillStyle='#475569'; ctx.font='11px monospace'; ctx.fillText('데이터 없음',10,40); return; }
+    const arr = [...traj].reverse();
+    const keys = [{k:'lone_delta',c:'#8b5cf6'},{k:'anxi_delta',c:'#ef4444'},{k:'ambi_delta',c:'#f59e0b'}];
+    const step = W / Math.max(arr.length - 1, 1);
+    keys.forEach(({k, c}) => {
+      ctx.beginPath(); ctx.strokeStyle = c; ctx.lineWidth = 1.5;
+      arr.forEach((t, i) => {
+        const x = i * step;
+        const y = H/2 - (t[k]||0) * 1.5;
+        i===0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+    });
+    ctx.beginPath(); ctx.strokeStyle = '#1f2937'; ctx.lineWidth = 1; ctx.setLineDash([4,4]);
+    ctx.moveTo(0, H/2); ctx.lineTo(W, H/2); ctx.stroke(); ctx.setLineDash([]);
+    ctx.font = '9px monospace';
+    [['외로','#8b5cf6'],['불안','#ef4444'],['야망','#f59e0b']].forEach(([l,c],i)=>{
+      ctx.fillStyle=c; ctx.fillText(l, 4+i*32, H-4);
+    });
+  };
+  document.getElementById('cmp-traj-label-a').textContent = (a.clone||{}).name + ' 감정 delta';
+  document.getElementById('cmp-traj-label-b').textContent = (b.clone||{}).name + ' 감정 delta';
+  drawTraj('cmp-traj-a', ex.traj_a);
+  drawTraj('cmp-traj-b', ex.traj_b);
+
+  // ⑦ 학교 + 시험
+  const schoolHtml = (p) => {
+    const sc = p.school || {}, exs = p.exams || [];
     const stLabel = STAGE_LBL[sc.cur_stage] || 'S'+sc.cur_stage;
     const stCol = sc.cur_stage<=12?'#f59e0b':sc.cur_stage<=22?'#3b82f6':sc.cur_stage<=32?'#10b981':'#a855f7';
     return `<div style="margin-bottom:8px">
         <span style="font-size:12px;padding:2px 8px;border-radius:10px;background:${stCol}22;color:${stCol}">${stLabel}</span>
         <span style="font-size:11px;color:var(--muted);margin-left:6px">졸업 ${sc.grad_cnt||0}개</span>
       </div>` +
-      (ex.length === 0 ? '<div style="color:var(--muted);font-size:11px">시험 없음</div>' :
-        ex.map(e => {
+      (exs.length===0 ? '<div style="color:var(--muted);font-size:11px">시험 없음</div>' :
+        exs.map(e => {
           const pass = e.passed===1;
           const rc = !pass && e.fail_reason ? `<span style="background:${FAIL_C[e.fail_reason]||'#555'};color:#000;border-radius:2px;padding:0 4px;font-size:9px">${e.fail_reason}</span>` : '';
           return `<div style="display:flex;align-items:center;gap:5px;font-size:11px;padding:3px 0;border-bottom:1px solid var(--border)">
@@ -2060,43 +2213,40 @@ async function runCompare() {
         }).join(''));
   };
   document.getElementById('cmp-school').innerHTML =
-    `<div style="margin-bottom:10px"><b style="font-size:12px">${(a.clone||{}).name}</b>${schoolHtml(a,'A')}</div>` +
-    `<hr style="border-color:var(--border);margin:8px 0"><b style="font-size:12px">${(b.clone||{}).name}</b>${schoolHtml(b,'B')}`;
+    `<div style="margin-bottom:10px"><b style="font-size:12px;color:#818cf8">${(a.clone||{}).name}</b>${schoolHtml(a)}</div>` +
+    `<hr style="border-color:var(--border);margin:8px 0">` +
+    `<b style="font-size:12px;color:#34d399">${(b.clone||{}).name}</b>${schoolHtml(b)}`;
 
   // 관계 패턴
   const socialHtml = (p) => {
     const affs = p.top_affinities || [], ch = p.ch_dist || [];
-    const chMap = {};
-    ch.forEach(c => { chMap[c.channel] = c.cnt; });
     const total = ch.reduce((s,c)=>s+(c.cnt||0),0)||1;
-    const chIco = {phone:'📞',email:'📧',sns:'📢'};
-    return (ch.length ? ch.map(c=>`<span style="font-size:11px;margin-right:8px">${chIco[c.channel]||c.channel} ${Math.round(c.cnt/total*100)}%</span>`).join('') : '') +
-      '<div style="margin-top:6px">' +
-      (affs.length ? affs.map(a=>`<div style="font-size:11px;padding:2px 0">
-        <span class="persona-badge p-${a.tpersona} badge-xs">${PERSONA_SHORT[a.tpersona]||''}</span>
-        <span style="margin-left:4px">${a.tname}</span>
-        <span style="color:${a.score>=0?'#22c55e':'#ef4444'};margin-left:auto;float:right">${a.score>0?'+':''}${a.score}</span>
-      </div>`).join('') : '<span style="color:var(--muted);font-size:11px">관계 없음</span>') +
-      '</div>';
+    return '<div style="margin-bottom:6px">' +
+      (ch.length ? ch.map(c=>`<span style="font-size:11px;margin-right:8px;opacity:.8">${chIco[c.channel]||c.channel} ${Math.round(c.cnt/total*100)}%</span>`).join('') : '') +
+      '</div>' +
+      (affs.length ? affs.map(af=>`<div style="font-size:11px;padding:2px 0;display:flex;align-items:center;gap:4px">
+        <span class="persona-badge p-${af.tpersona} badge-xs">${PERSONA_SHORT[af.tpersona]||''}</span>
+        <span>${af.tname}</span>
+        <span style="color:${af.score>=0?'#22c55e':'#ef4444'};margin-left:auto">${af.score>0?'+':''}${af.score}</span>
+      </div>`).join('') : '<span style="color:var(--muted);font-size:11px">관계 없음</span>');
   };
   const common = (div.common_contacts||[]).map(c=>c.tname).join(', ') || '없음';
   document.getElementById('cmp-social').innerHTML =
-    `<div style="margin-bottom:10px"><b style="font-size:12px">${(a.clone||{}).name}</b><div style="margin-top:4px">${socialHtml(a)}</div></div>` +
-    `<hr style="border-color:var(--border);margin:8px 0"><b style="font-size:12px">${(b.clone||{}).name}</b><div style="margin-top:4px">${socialHtml(b)}</div>` +
+    `<div style="margin-bottom:10px"><b style="font-size:12px;color:#818cf8">${(a.clone||{}).name}</b><div style="margin-top:4px">${socialHtml(a)}</div></div>` +
+    `<hr style="border-color:var(--border);margin:8px 0">` +
+    `<b style="font-size:12px;color:#34d399">${(b.clone||{}).name}</b><div style="margin-top:4px">${socialHtml(b)}</div>` +
     `<div style="margin-top:8px;font-size:11px;color:var(--muted)">공통 접촉: <span style="color:#f59e0b">${common}</span></div>`;
 
-  // 자기루프 흐름
+  // ⑧ 자기루프 흐름
   const selfHtml = (p) => {
     const sl = p.self_trend || [];
     if (!sl.length) return '<span style="color:var(--muted);font-size:11px">루프 없음</span>';
     return sl.map(s => {
       const examIcon = s.exam_result===1?'✅':s.exam_result===0?'❌':'—';
-      const dv = n => { const v=Math.round(n*10)/10; return `<span style="color:${v>0?'#ef4444':v<0?'#22c55e':'#64748b'};font-size:10px">${v>0?'+':''}${v}</span>`; };
-      return `<div style="font-size:10px;padding:2px 0;border-bottom:1px solid var(--border);display:flex;gap:6px;align-items:center">
-        <span style="color:var(--muted)">t${s.tick}</span>
-        <span>${examIcon}</span>
+      const dv = n => { const v=Math.round((n||0)*10)/10; return `<span style="color:${v>0?'#ef4444':v<0?'#22c55e':'#64748b'};font-size:10px">${v>0?'+':''}${v}</span>`; };
+      return `<div style="font-size:10px;padding:2px 0;border-bottom:1px solid var(--border);display:flex;gap:4px;align-items:center">
+        <span style="color:var(--muted)">t${s.tick}</span>${examIcon}
         <span>외${dv(s.lone_delta)} 불${dv(s.anxi_delta)} 야${dv(s.ambi_delta)}</span>
-        <span style="color:var(--muted);margin-left:auto">소통${s.recent_msgs}</span>
       </div>`;
     }).join('');
   };
@@ -2104,17 +2254,18 @@ async function runCompare() {
   document.getElementById('cmp-self-b').innerHTML = selfHtml(b);
 
   // 존재성
-  const identityHtml = (p) => {
+  const identityHtml = (p, borderCol) => {
     const idn = p.identity || {};
-    return `<div style="font-style:italic;color:#c7d2fe;font-size:13px;border-left:3px solid #6366f1;padding-left:10px;margin-bottom:8px">"${idn.self_intro||'—'}"</div>
-      <div style="font-size:12px;color:#94a3b8;line-height:1.6">${idn.bio||''}</div>`;
+    return `<div style="font-style:italic;color:#c7d2fe;font-size:12px;border-left:3px solid ${borderCol};padding-left:8px;margin-bottom:8px">"${idn.self_intro||'—'}"</div>
+      <div style="font-size:11px;color:#94a3b8;line-height:1.6">${(idn.bio||'').substring(0,120)}</div>`;
   };
-  document.getElementById('cmp-identity-a').innerHTML = identityHtml(a);
-  document.getElementById('cmp-identity-b').innerHTML = identityHtml(b);
+  document.getElementById('cmp-identity-a').innerHTML = identityHtml(a, '#6366f1');
+  document.getElementById('cmp-identity-b').innerHTML = identityHtml(b, '#22c55e');
 
   applyDynStyles(document.getElementById('cmp-result'));
   document.getElementById('cmp-result').style.display = 'block';
 }
+
 
 document.getElementById('cmp-btn').addEventListener('click', runCompare);
 
