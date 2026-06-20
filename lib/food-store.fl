@@ -1,11 +1,15 @@
-;; food-store.fl — 식당 시스템 v2
-;; 하루 3끼 강제 식사 (breakfast / lunch / dinner)
+;; food-store.fl — 식당 시스템 v3
+;; 자율 식사: hunger ≥ EAT-THRESHOLD 되면 알아서 먹음
+;; 만족도: cheap=10틱분 / standard=30틱분 / premium=50틱분 (최대)
 ;; 메뉴: 고급=50,000원 / 보통=15,000원 / 저렴=5,000원
 ;; 1 village-day = 90틱 (30s/틱 → 45분 실시간)
-;; 1끼니 = 30틱 (15분 실시간)
 
-(define MEAL-WINDOW 30)     ;; 끼니당 틱 범위 (0~29=아침, 30~59=점심, 60~89=저녁)
 (define VILLAGE-DAY 90)     ;; 하루 틱 수
+(define EAT-THRESHOLD 70)   ;; 이 이상이면 배고파서 밥 먹음
+;; 만족도 (먹고나서 hunger가 얼마나 줄어드나 = 다음 식사까지 몇 틱)
+(define HUNGER-SAT-CHEAP    10)   ;; 컵라면: 10틱 후 다시 배고파짐
+(define HUNGER-SAT-STANDARD 30)   ;; 정식: 30틱 여유
+(define HUNGER-SAT-PREMIUM  50)   ;; 고급: 50틱 여유 (최대)
 
 ;; ── 테이블 ──────────────────────────────────────────────
 (defn food-ensure-tables [db]
@@ -99,23 +103,35 @@
     (= tier "standard") 15000
     5000))
 
-;; ── 식사 실행 ────────────────────────────────────────────
+;; ── 배고픔 만족도 (가격 비례, 최대 50틱) ──────────────────
+(defn hunger-sat [tier]
+  (cond
+    (= tier "premium")  HUNGER-SAT-PREMIUM   ;; 50틱
+    (= tier "standard") HUNGER-SAT-STANDARD  ;; 30틱
+    HUNGER-SAT-CHEAP))                        ;; 10틱
+
+;; ── 자율 식사 실행 ───────────────────────────────────────
+;; 조건: hunger >= EAT-THRESHOLD (70) 일 때만 먹음
 (defn food-eat-one [db clone tick-count]
   (let [cid      (get clone "id")
         cname    (get clone "name")
         persona  (get clone "personality")
         balance  (* 1.0 (get clone "balance"))
-        tick-day (food-today tick-count)
-        meal     (food-meal-of tick-count)]
-    (if (food-already-ate? db cid tick-day meal)
-      nil
-      (let [tier       (food-tier persona balance)
-            menu       (food-menu meal tier)
-            price      (food-price tier)
-            ;; 잔고 부족 → 저렴 메뉴로 강제 하향
+        ;; 현재 배고픔 확인
+        needs    (db_query db "SELECT hunger FROM clone_needs WHERE clone_id=?" [cid])
+        hunger   (if (> (length needs) 0) (* 1.0 (get (nth needs 0) "hunger")) 0.0)]
+    (if (< hunger EAT-THRESHOLD)
+      nil  ;; 아직 배 안 고픔 → 패스
+      (let [tick-day  (food-today tick-count)
+            meal      (food-meal-of tick-count)   ;; 로그용 시간대 레이블
+            tier      (food-tier persona balance)
+            menu      (food-menu meal tier)
+            price     (food-price tier)
+            ;; 잔고 부족 → 저렴 하향
             real-tier  (if (< balance price) "cheap" tier)
             real-menu  (if (< balance price) (food-menu meal "cheap") menu)
-            real-price (food-price real-tier)]
+            real-price (food-price real-tier)
+            sat        (hunger-sat real-tier)]
         (do
           (db_exec db "UPDATE clones SET balance = MAX(0, balance - ?) WHERE id=?" [real-price cid])
           (db_insert db "food_log" {
@@ -126,20 +142,19 @@
             "tick_day"  tick-day
             "eaten_at"  (now_iso)
           })
-          ;; 식사 효과: 배부름 → 배고픔 리셋, 불안 소폭 감소, 활력 회복
-          (needs-satisfy db cid "hunger"  90.0)  ;; 배고픔 → 거의 0으로
+          ;; 배고픔 만족: 가격에 비례 (cheap=10틱, standard=30틱, premium=50틱)
+          (needs-satisfy db cid "hunger"  (* 1.0 sat))
           (needs-satisfy db cid "anxiety"  3.0)
           (needs-satisfy db cid "rest"     4.0)
-          ;; 비싼 밥 → fun 증가, 싼 밥 → fun 약간 증가
           (needs-raise   db cid "fun" (cond (= real-tier "premium") 15.0 (= real-tier "standard") 8.0 3.0))
-          ;; 잔고 부족으로 하향 → 불안 추가
+          ;; 잔고 부족 하향 → 불안 추가
           (if (and (not (= real-tier tier)) (not (= tier "cheap")))
             (do
               (needs-raise db cid "anxiety" 10.0)
               (println (str "  [🍜식사] " cname " " (food-meal-label meal) ": " real-menu
-                            " " real-price "원 (잔고부족 하향 😞)")))
+                            " " real-price "원 (" sat "틱분, 잔고부족 하향 😞)")))
             (println (str "  [🍽️식사] " cname " " (food-meal-label meal) ": " real-menu
-                          " " real-price "원"))))))))
+                          " " real-price "원 (" sat "틱 포만)"))))))))
 
 ;; ── 전체 클론 식사 틱 ──────────────────────────────────────
 (defn food-tick [db clones]
