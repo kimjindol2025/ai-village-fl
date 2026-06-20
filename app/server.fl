@@ -237,6 +237,14 @@
                 "recent" (shop-recent DB 20)
                 "stats"  (shop-stats DB)}))
 
+(defn handle-food [req]
+  (server_json {"today"    (food-today-logs DB)
+                "stats"    (food-stats DB)
+                "tick_day" (food-today (food-tick-count DB))}))
+
+(defn handle-food-today [req]
+  (server_json (food-today-logs DB)))
+
 (defn handle-clone-detail-full [req]
   (let [id    (server_req_param req "id")
         clone (clone-get DB id)]
@@ -710,6 +718,8 @@
 (server_get  "/identity"        "handle-identity")
 (server_get  "/vocab-relations" "handle-vocab-relations")
 (server_get  "/shop"           "handle-shop")
+(server_get  "/food"           "handle-food")
+(server_get  "/food/today"     "handle-food-today")
 (server_get  "/school"         "handle-school")
 (server_get  "/lang-status"   "handle-lang-status")
 (server_get  "/relations"      "handle-relations")

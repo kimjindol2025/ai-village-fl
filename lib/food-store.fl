@@ -1,0 +1,168 @@
+;; food-store.fl — 식당 시스템 v1
+;; 하루 3끼 강제 식사 (breakfast / lunch / dinner)
+;; 메뉴: 고급=1000원 / 보통=500원 / 저렴=100원
+;; 1 village-day = 300틱 (30s/틱 → 2.5시간 실시간)
+
+(define MEAL-WINDOW 100)    ;; 끼니당 틱 범위 (0~99=아침, 100~199=점심, 200~299=저녁)
+(define VILLAGE-DAY 300)    ;; 하루 틱 수
+
+;; ── 테이블 ──────────────────────────────────────────────
+(defn food-ensure-tables [db]
+  (db_create db "CREATE TABLE IF NOT EXISTS food_log (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    clone_id   INTEGER NOT NULL,
+    meal_type  TEXT NOT NULL,
+    menu_name  TEXT NOT NULL,
+    price      INTEGER NOT NULL,
+    tick_day   INTEGER NOT NULL,
+    eaten_at   TEXT NOT NULL
+  )")
+  (let [cols (db_query db "PRAGMA table_info(food_log)" [])
+        has  (filter (fn [c] (= (get c "name") "tick_day")) cols)]
+    (if (= (length has) 0)
+      (db_create db "ALTER TABLE food_log ADD COLUMN tick_day INTEGER NOT NULL DEFAULT 0")
+      nil)))
+
+;; ── 틱 카운터 (village_config) ───────────────────────────
+(defn food-tick-count [db]
+  (let [rows (db_query db
+    "SELECT CAST(value AS INTEGER) as v FROM village_config WHERE key='tick_count'" [])]
+    (if (> (length rows) 0) (* 1 (get (nth rows 0) "v")) 0)))
+
+(defn food-tick-inc [db]
+  (do
+    (db_exec db "INSERT OR IGNORE INTO village_config(key,value) VALUES('tick_count','0')" [])
+    (db_exec db "UPDATE village_config SET value=CAST(value AS INTEGER)+1 WHERE key='tick_count'" [])))
+
+;; ── 오늘 day / 현재 끼니 계산 ───────────────────────────
+(defn food-today [tick-count]
+  (floor (/ tick-count VILLAGE-DAY)))
+
+(defn food-meal-of [tick-count]
+  (let [pos (% tick-count VILLAGE-DAY)]
+    (cond
+      (< pos 100) "breakfast"
+      (< pos 200) "lunch"
+      "dinner")))
+
+(defn food-meal-label [meal]
+  (cond
+    (= meal "breakfast") "아침"
+    (= meal "lunch")     "점심"
+    "저녁"))
+
+;; ── 이미 먹었는지 확인 ────────────────────────────────────
+(defn food-already-ate? [db clone-id tick-day meal-type]
+  (let [rows (db_query db
+    "SELECT id FROM food_log WHERE clone_id=? AND tick_day=? AND meal_type=? LIMIT 1"
+    [clone-id tick-day meal-type])]
+    (> (length rows) 0)))
+
+;; ── 메뉴 + 가격 선택 (성격 + 잔고 기반) ──────────────────
+(defn food-tier [personality balance]
+  (cond
+    (< balance 500)                     "cheap"   ;; 잔고 거의 없음 → 무조건 저렴
+    (< balance 3000)                    "cheap"
+    (= personality "GUARDIAN")          "cheap"   ;; 절약형
+    (= personality "RESEARCHER")        "cheap"   ;; 검소형
+    (= personality "ANALYZER")          "standard"
+    (= personality "INTEGRATOR")        "standard"
+    (= personality "COMMUNICATOR")      "standard"
+    (= personality "EXPLORER")          "standard"
+    (= personality "CREATOR")           "premium" ;; 경험 중시형
+    (= personality "LEADER")            "premium" ;; 과시형
+    "standard"))
+
+(defn food-menu [meal tier]
+  (let [r (rand-int 3)]
+    (cond
+      (= tier "premium")
+        (cond
+          (= meal "breakfast") (nth ["연어 에그 베네딕트" "트러플 오믈렛" "호텔식 브런치"] r)
+          (= meal "lunch")     (nth ["한우 비빔밥" "연어 스테이크" "랍스터 파스타"] r)
+          (nth ["샤토브리앙 스테이크" "오마카세 코스" "와규 리조또"] r))
+      (= tier "standard")
+        (cond
+          (= meal "breakfast") (nth ["순두부찌개 정식" "된장찌개 정식" "토스트 세트"] r)
+          (= meal "lunch")     (nth ["제육볶음 정식" "김치찌개 정식" "비빔밥 정식"] r)
+          (nth ["삼겹살 정식" "갈비탕" "된장찌개 정식"] r))
+      ;; cheap
+        (cond
+          (= meal "breakfast") (nth ["공깃밥+김" "편의점 삼각김밥" "컵라면"] r)
+          (= meal "lunch")     (nth ["라면" "편의점 도시락" "컵밥"] r)
+          (nth ["라면+김치" "봉지라면" "편의점 샌드위치"] r)))))
+
+(defn food-price [tier]
+  (cond
+    (= tier "premium")  1000
+    (= tier "standard") 500
+    100))
+
+;; ── 식사 실행 ────────────────────────────────────────────
+(defn food-eat-one [db clone tick-count]
+  (let [cid      (get clone "id")
+        cname    (get clone "name")
+        persona  (get clone "personality")
+        balance  (* 1.0 (get clone "balance"))
+        tick-day (food-today tick-count)
+        meal     (food-meal-of tick-count)]
+    (if (food-already-ate? db cid tick-day meal)
+      nil
+      (let [tier       (food-tier persona balance)
+            menu       (food-menu meal tier)
+            price      (food-price tier)
+            ;; 잔고 부족 → 저렴 메뉴로 강제 하향
+            real-tier  (if (< balance price) "cheap" tier)
+            real-menu  (if (< balance price) (food-menu meal "cheap") menu)
+            real-price (food-price real-tier)]
+        (do
+          (db_exec db "UPDATE clones SET balance = MAX(0, balance - ?) WHERE id=?" [real-price cid])
+          (db_insert db "food_log" {
+            "clone_id"  cid
+            "meal_type" meal
+            "menu_name" real-menu
+            "price"     real-price
+            "tick_day"  tick-day
+            "eaten_at"  (now_iso)
+          })
+          ;; 식사 효과: 배부름 → 불안 소폭 감소, 활력 회복
+          (needs-satisfy db cid "anxiety" 3.0)
+          (needs-satisfy db cid "rest"    4.0)
+          ;; 비싼 밥 → fun 증가, 싼 밥 → fun 약간 증가
+          (needs-raise   db cid "fun" (cond (= real-tier "premium") 15.0 (= real-tier "standard") 8.0 3.0))
+          ;; 잔고 부족으로 하향 → 불안 추가
+          (if (and (not (= real-tier tier)) (not (= tier "cheap")))
+            (do
+              (needs-raise db cid "anxiety" 10.0)
+              (println (str "  [🍜식사] " cname " " (food-meal-label meal) ": " real-menu
+                            " " real-price "원 (잔고부족 하향 😞)")))
+            (println (str "  [🍽️식사] " cname " " (food-meal-label meal) ": " real-menu
+                          " " real-price "원"))))))))
+
+;; ── 전체 클론 식사 틱 ──────────────────────────────────────
+(defn food-tick [db clones]
+  (let [tc (food-tick-count db)]
+    (do
+      (food-tick-inc db)
+      (map (fn [clone] (food-eat-one db clone tc)) clones))))
+
+;; ── API: 오늘 식사 기록 ────────────────────────────────────
+(defn food-today-logs [db]
+  (let [tc  (food-tick-count db)
+        day (food-today tc)]
+    (db_query db
+      "SELECT f.*, c.name clone_name, c.personality
+       FROM food_log f JOIN clones c ON f.clone_id=c.id
+       WHERE f.tick_day=?
+       ORDER BY f.eaten_at DESC" [day])))
+
+(defn food-stats [db]
+  (let [day (food-today (food-tick-count db))]
+    (db_query db
+      "SELECT c.name, COUNT(*) meals, SUM(f.price) total_spent,
+              MAX(CASE WHEN f.meal_type='breakfast' THEN f.menu_name END) breakfast,
+              MAX(CASE WHEN f.meal_type='lunch'     THEN f.menu_name END) lunch,
+              MAX(CASE WHEN f.meal_type='dinner'    THEN f.menu_name END) dinner
+       FROM food_log f JOIN clones c ON f.clone_id=c.id
+       WHERE f.tick_day=?
+       GROUP BY f.clone_id ORDER BY total_spent DESC" [day])))

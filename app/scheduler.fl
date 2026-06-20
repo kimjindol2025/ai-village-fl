@@ -18,6 +18,7 @@
 (load "../lib/conflict-store.fl")
 (load "../lib/cheer-store.fl")
 (load "../lib/lang-learn.fl")
+(load "../lib/food-store.fl")
 
 ;; ── 학교 단어 사용 마킹 + N-gram 학습 ──────────────
 (defn mark-words-used [db clone-id words]
@@ -355,6 +356,9 @@
         total  (length clones)]
     (do
       (println (str "[tick] " (now_iso) " — 기억+욕구 엔진 v2 [" scale "x배속]"))
+      ;; 식사 틱 (끼니 체크 + 강제 식사)
+      (food-ensure-tables db)
+      (food-tick db clones)
       (map (fn [clone]
         (let [cid     (get clone "id")
               persona (get clone "personality")
