@@ -692,11 +692,12 @@
     </div>
   </div>
 
-  <!-- 🏢 회사 현황 -->
+  <!-- 🏢 회사 현황 + 출퇴근 -->
   <div class="section">
     <div class="section-title">🏢 회사 현황 <span class="cnt" id="company-cnt">–</span></div>
     <div class="section-body">
       <div id="company-panel"></div>
+      <div id="attendance-panel" style="margin-top:8px"></div>
     </div>
   </div>
 
@@ -1601,6 +1602,45 @@ async function loadCompanyEconomy() {
       </div>
     </div>`;
   }).join('');
+}
+
+// ── 🚦 출퇴근 현황 ─────────────────────────────────────
+async function loadAttendance() {
+  const r = await fetch(API + '/attendance').then(r=>r.json()).catch(()=>({today:[],events:[]}));
+  const today = r.today || [];
+  const events = r.events || [];
+  const el = document.getElementById('attendance-panel');
+  if (!el) return;
+
+  const stMap = {working:'🟢 출근중', done:'🔵 퇴근', absent:'🔴 결근', none:'⬜ 대기', fired:'❌ 해고'};
+  const colMap = {working:'#22c55e', done:'#3b82f6', absent:'#ef4444', none:'#475569', fired:'#dc2626'};
+
+  if (!today.length) { el.innerHTML = ''; return; }
+
+  el.innerHTML = `<div style="border-top:1px solid #1e293b;padding-top:8px;margin-top:4px">
+    <div style="font-size:10px;color:#64748b;margin-bottom:6px">📋 오늘 출퇴근</div>
+    ${today.map(m => {
+      const st = m.today_status || 'none';
+      const col = colMap[st] || '#475569';
+      const label = stMap[st] || st;
+      const att = m.attitude_score || 0;
+      const attCol = att >= 60 ? '#22c55e' : att >= 40 ? '#f59e0b' : '#ef4444';
+      const consec = m.consecutive_absent || 0;
+      return `<div style="display:flex;align-items:center;gap:6px;font-size:11px;margin:3px 0">
+        <span style="color:${col};font-size:12px">${label.split(' ')[0]}</span>
+        <span style="color:#e2e8f0;min-width:40px">${m.name}</span>
+        <span style="color:#64748b;font-size:10px;flex:1">${m.company}</span>
+        <span style="color:${attCol};font-size:10px">근태${att}점</span>
+        ${consec > 0 ? `<span style="color:#ef4444;font-size:10px">결근${consec}일</span>` : ''}
+      </div>`;
+    }).join('')}
+    ${events.length > 0 ? `<div style="margin-top:6px;font-size:10px;color:#64748b">
+      ${events.slice(0,4).map(e => {
+        const eCol = {checkin:'#22c55e','early-leave':'#f59e0b',checkout:'#3b82f6',absent:'#ef4444',fired:'#dc2626'}[e.event] || '#64748b';
+        return `<div style="color:${eCol};margin:1px 0">${e.clone_name} ${e.event} @ ${e.company_name}</div>`;
+      }).join('')}
+    </div>` : ''}
+  </div>`;
 }
 
 // ── 🏢 회사 현황 ──────────────────────────────────────
@@ -2759,6 +2799,7 @@ async function refreshAll() {
     loadNews(),
     loadParttime(),
     loadCompanyEconomy(),
+    loadAttendance(),
   ]);
   dot.classList.remove('spin');
 }
