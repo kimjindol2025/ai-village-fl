@@ -1643,52 +1643,109 @@ async function loadAttendance() {
   </div>`;
 }
 
-// ── 🏢 회사 현황 ──────────────────────────────────────
+// ── 🏢 회사 현황 (경제 + 출퇴근 통합) ─────────────────────
 async function loadCompanies() {
-  const r = await fetch(API + '/companies').then(r=>r.json()).catch(()=>({companies:[],events:[]}));
-  const cos = r.companies || [];
-  const evts = (r.events || []).slice(0,8);
+  const [r, eco, att] = await Promise.all([
+    fetch(API + '/companies').then(r=>r.json()).catch(()=>({companies:[],events:[]})),
+    fetch(API + '/eco/summary').then(r=>r.json()).catch(()=>({companies:[]})),
+    fetch(API + '/attendance').then(r=>r.json()).catch(()=>({today:[],events:[]})),
+  ]);
+  const cos   = r.companies || [];
+  const evts  = (r.events || []).slice(0,5);
+  const ecos  = (eco.companies || []);
+  const today = att.today || [];
+  const attEvts = (att.events || []).slice(0,5);
   const el = document.getElementById('company-panel');
   if (!el) return;
 
-  const industryColor = {media:'#8b5cf6', research:'#3b82f6', retail:'#f59e0b',
-    security:'#ef4444', creative:'#10b981', logistics:'#64748b', analytics:'#06b6d4'};
+  const iCol = {media:'#8b5cf6',research:'#3b82f6',retail:'#f59e0b',
+    security:'#ef4444',creative:'#10b981',logistics:'#64748b',analytics:'#06b6d4'};
   const rankBadge = {'CEO/수석':'#f59e0b','팀장':'#8b5cf6','과장':'#3b82f6','사원':'#22c55e','인턴':'#64748b'};
+  const stEmoji = {working:'🟢',done:'🔵',absent:'🔴',none:'⬜',fired:'❌'};
+  const stLabel = {working:'출근중',done:'퇴근완료',absent:'결근',none:'대기',fired:'해고'};
+
+  // 경제 맵 (co.id → eco)
+  const ecoMap = {};
+  ecos.forEach(e => { ecoMap[e.id] = e; });
+
+  // 출퇴근 맵 (company_name → today entry)
+  const attMap = {};
+  today.forEach(m => { attMap[m.company] = m; });
 
   document.getElementById('company-cnt').textContent = cos.filter(c=>c.headcount>0).length + '개 가동';
 
   const coHtml = cos.filter(c=>c.headcount>0).map(co => {
-    const col = industryColor[co.industry] || '#64748b';
-    const mems = (co.members||'').split(', ').filter(Boolean).map(m => {
+    const col   = iCol[co.industry] || '#64748b';
+    const fin   = ecoMap[co.id] || {};
+    const bal   = fin.balance || 0;
+    const loan  = fin.loan_amount || 0;
+    const credit= fin.credit_score || 0;
+    const aiStaff = Math.max(0, (co.headcount||0) - 1);
+    const debt  = (bal+loan)>0 ? Math.round(loan/(bal+loan)*100) : 0;
+    const creditCol = credit>=70?'#22c55e':credit>=50?'#f59e0b':'#ef4444';
+
+    // 담당 클론 (members 문자열 파싱)
+    const memberList = (co.members||'').split(', ').filter(Boolean);
+    const cloneCards = memberList.map(m => {
       const match = m.match(/^(.+)\((.+)\)$/);
-      if (!match) return `<span>${m}</span>`;
+      if (!match) return '';
       const [,name,rank] = match;
-      const rc = rankBadge[rank] || '#64748b';
-      return `<span style="display:inline-flex;align-items:center;gap:4px;margin-right:8px">
-        <span style="font-size:10px;background:${rc}22;color:${rc};border-radius:4px;padding:1px 6px">${rank}</span>
-        <span style="font-size:12px">${name}</span>
-      </span>`;
+      const rc  = rankBadge[rank] || '#64748b';
+      const att = attMap[co.name] || {};
+      const st  = att.today_status || 'none';
+      const attScore = att.attitude_score || 70;
+      const attCol   = attScore>=60?'#22c55e':attScore>=40?'#f59e0b':'#ef4444';
+      const consec   = att.consecutive_absent || 0;
+      return `<div style="display:flex;align-items:center;gap:6px;font-size:11px;background:#1e293b;border-radius:6px;padding:4px 8px">
+        <span style="font-size:14px">${stEmoji[st]||'⬜'}</span>
+        <span style="font-weight:700;color:#e2e8f0">${name}</span>
+        <span style="font-size:10px;background:${rc}22;color:${rc};border-radius:4px;padding:1px 5px">${rank}</span>
+        <span style="font-size:10px;color:#64748b;margin-left:auto">${stLabel[st]||st}</span>
+        <span style="font-size:10px;color:${attCol}">근태${attScore}</span>
+        ${consec>0?`<span style="font-size:10px;color:#ef4444">결근${consec}일</span>`:''}
+      </div>`;
     }).join('');
-    return `<div style="border-left:3px solid ${col};padding:6px 10px;margin-bottom:8px;background:${col}0a;border-radius:0 6px 6px 0">
-      <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
-        <span style="font-weight:700;font-size:12px">${co.name}</span>
+
+    return `<div style="border-left:3px solid ${col};padding:8px 10px;margin-bottom:8px;background:${col}08;border-radius:0 6px 6px 0">
+      <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px">
+        <span style="font-weight:700;font-size:12px;color:#f1f5f9">${co.name}</span>
         <span style="font-size:10px;color:${col};background:${col}22;border-radius:4px;padding:1px 6px">${co.industry}</span>
-        <span style="font-size:10px;color:var(--muted);margin-left:auto">${co.headcount}명</span>
+        <span style="font-size:10px;color:#475569;margin-left:auto">AI직원 ${aiStaff}명</span>
       </div>
-      <div style="flex-wrap:wrap;display:flex;gap:4px">${mems}</div>
+      ${cloneCards || '<span style="font-size:11px;color:#475569">담당자 없음</span>'}
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;margin-top:6px;font-size:10px">
+        <div><span style="color:#475569">잔고 </span><span style="color:#22c55e;font-weight:700">${fmtNum(bal)}원</span></div>
+        <div><span style="color:#475569">대출 </span><span style="color:#f59e0b">${fmtNum(loan)}원</span></div>
+        <div><span style="color:#475569">신용 </span><span style="color:${creditCol}">${credit}점</span></div>
+      </div>
+      <div style="margin-top:4px;height:3px;background:#1e293b;border-radius:2px">
+        <div style="height:3px;background:${col};border-radius:2px;width:${Math.min(100,Math.round(bal/(bal+loan||1)*100))}%"></div>
+      </div>
     </div>`;
   }).join('');
 
-  const evtHtml = evts.length > 0
-    ? `<div style="margin-top:10px;border-top:1px solid var(--border);padding-top:8px">
-        <div style="font-size:10px;color:var(--muted);margin-bottom:6px">📋 최근 이벤트</div>
-        ${evts.map(e => `<div style="font-size:11px;color:#cbd5e1;margin-bottom:3px;display:flex;gap:8px">
-          <span style="color:var(--muted);min-width:60px">${e.company_name}</span>
-          <span>${e.detail}</span>
-        </div>`).join('')}
+  // 출퇴근 최근 이벤트
+  const attEvtHtml = attEvts.length > 0
+    ? `<div style="margin-top:8px;border-top:1px solid #1e293b;padding-top:6px">
+        <div style="font-size:10px;color:#475569;margin-bottom:4px">📋 출퇴근 기록</div>
+        ${attEvts.map(e => {
+          const col={checkin:'#22c55e','early-leave':'#f59e0b',checkout:'#3b82f6',absent:'#ef4444',fired:'#dc2626'}[e.event]||'#64748b';
+          return `<div style="font-size:10px;color:${col};margin:2px 0">${e.clone_name} ${e.event} — ${e.company_name}</div>`;
+        }).join('')}
       </div>` : '';
 
-  el.innerHTML = coHtml + evtHtml;
+  // 회사 이벤트
+  const evtHtml = evts.length > 0
+    ? `<div style="margin-top:8px;border-top:1px solid #1e293b;padding-top:6px">
+        <div style="font-size:10px;color:#475569;margin-bottom:4px">🏢 회사 이벤트</div>
+        ${evts.map(e=>`<div style="font-size:10px;color:#64748b;margin:2px 0">${e.detail}</div>`).join('')}
+      </div>` : '';
+
+  el.innerHTML = coHtml + attEvtHtml + evtHtml;
+
+  // attendance-panel 숨기기 (이미 통합됨)
+  const ap = document.getElementById('attendance-panel');
+  if (ap) ap.innerHTML = '';
 }
 
 // ── 직업 현황 ─────────────────────────────────────────
