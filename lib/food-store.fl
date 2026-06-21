@@ -103,6 +103,19 @@
     (= tier "standard") 15000
     5000))
 
+;; 식량 위기 시 가격 (3배)
+(defn food-price-crisis [tier]
+  (cond
+    (= tier "premium")  150000
+    (= tier "standard") 45000
+    15000))
+
+;; village_config에서 food crisis 여부 확인
+(defn food-crisis-on [db]
+  (let [rows (db_query db
+    "SELECT value FROM village_config WHERE key='crisis_food'" [])]
+    (and (> (length rows) 0) (= (get (nth rows 0) "value") "active"))))
+
 ;; ── 배고픔 만족도 (가격 비례, 최대 50틱) ──────────────────
 (defn hunger-sat [tier]
   (cond
@@ -150,16 +163,16 @@
       ;; 잔고 0 → 무료 급식 (hunger 10%만)
       (if (<= balance 0)
         (food-welfare db cid cname tick-count)
-        (let [tick-day  (food-today tick-count)
-              meal      (food-meal-of tick-count)
-              tier      (food-tier persona balance)
-              menu      (food-menu meal tier)
-              price     (food-price tier)
+        (let [crisis     (food-crisis-on db)
+              c-mult     (if crisis 3 1)
+              tier       (food-tier persona balance)
+              menu       (food-menu meal tier)
+              base-price (* c-mult (food-price tier))
               ;; 잔고 부족 → 저렴 하향
-              real-tier  (if (< balance price) "cheap" tier)
-              real-menu  (if (< balance price) (food-menu meal "cheap") menu)
-              real-price (food-price real-tier)
-              sat        (hunger-sat real-tier)]
+              real-tier  (if (< balance base-price) "cheap" tier)
+              real-menu  (if (< balance base-price) (food-menu meal "cheap") menu)
+              real-price (* c-mult (food-price real-tier))
+              sat        (if crisis (floor (/ (hunger-sat real-tier) 2)) (hunger-sat real-tier))]
           (do
             (db_exec db "UPDATE clones SET balance = MAX(0, balance - ?) WHERE id=?" [real-price cid])
             (db_insert db "food_log" {
@@ -174,13 +187,17 @@
             (needs-satisfy db cid "anxiety"  3.0)
             (needs-satisfy db cid "rest"     4.0)
             (needs-raise   db cid "fun" (cond (= real-tier "premium") 15.0 (= real-tier "standard") 8.0 3.0))
+            ;; 위기 시 불안 추가
+            (if crisis (needs-raise db cid "anxiety" 8.0) nil)
             (if (and (not (= real-tier tier)) (not (= tier "cheap")))
               (do
                 (needs-raise db cid "anxiety" 10.0)
                 (println (str "  [🍜식사] " cname " " (food-meal-label meal) ": " real-menu
-                              " " real-price "원 (" sat "틱분, 잔고부족 하향 😞)")))
+                              " " real-price "원 (" sat "틱분, 잔고부족 하향 😞)"
+                              (if crisis " 🚨" ""))))
               (println (str "  [🍽️식사] " cname " " (food-meal-label meal) ": " real-menu
-                            " " real-price "원 (" sat "틱 포만)"))))))))))
+                            " " real-price "원 (" sat "틱 포만)"
+                            (if crisis " 🚨위기가격" "")))))))))))
 
 ;; ── 식당 이름 (tier + meal 조합) ────────────────────────
 (defn food-place [tier meal]

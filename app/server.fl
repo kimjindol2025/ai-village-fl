@@ -2,6 +2,8 @@
 
 (load "scheduler.fl")
 (load "/home/kimjin/freelang-v11/stdlib/http-client.fl")
+(load "../lib/clone-chat.fl")
+(load "../lib/bot.fl")
 
 (define DB "/home/kimjin/kim/Desktop/kim/01_Active_Projects/ai-village-fl/data/village.db")
 
@@ -20,6 +22,13 @@
 ;; 마을 설정 테이블 (time_scale 등)
 (db_exec DB "CREATE TABLE IF NOT EXISTS village_config (key TEXT PRIMARY KEY, value TEXT)" [])
 (db_exec DB "INSERT OR IGNORE INTO village_config(key,value) VALUES('time_scale','1')" [])
+;; 채팅 + 개별 저장소 + 봇 세션 테이블
+(chat-ensure-tables DB)
+(bot-ensure-tables DB)
+;; 회사 시스템 초기화
+(company-ensure-tables DB)
+(company-seed DB)
+(company-assign DB (clones-list DB))
 
 ;; 설정 헬퍼
 (defn config-get-scale [db]
@@ -86,7 +95,16 @@
 
 (defn handle-clone-detail [req]
   (let [id    (server_req_param req "id")
-        clone (clone-get DB id)
+        clone    (clone-get DB id)
+        identity (let [rows (db_query DB
+                    "SELECT * FROM clone_identity WHERE clone_id=?" [id])]
+                  (if (> (length rows) 0) (nth rows 0) nil))
+        job      (let [rows (db_query DB
+                    "SELECT * FROM clone_jobs WHERE clone_id=?" [id])]
+                  (if (> (length rows) 0) (nth rows 0) nil))
+        needs    (let [rows (db_query DB
+                    "SELECT * FROM clone_needs WHERE clone_id=?" [id])]
+                  (if (> (length rows) 0) (nth rows 0) nil))
         sns   (db_query DB
                 (str "SELECT action, points_earned, created_at FROM sns_logs WHERE clone_id=" id " ORDER BY id DESC LIMIT 20") [])
         bank  (db_query DB
@@ -96,7 +114,8 @@
         unread (msg-unread-count DB id)]
     (if (= clone nil)
       (server_status 404 {"error" "not_found"})
-      (server_json {"clone" clone "unread" unread "sns" sns "bank" bank "shop" shop}))))
+      (server_json {"clone" clone "identity" identity "job" job "needs" needs
+                    "unread" unread "sns" sns "bank" bank "shop" shop}))))
 
 (defn handle-leaderboard [req]
   (server_json {"ranking" (clones-leaderboard DB)}))
@@ -221,8 +240,21 @@
   (server_json (network-cached)))
 
 (defn handle-memories [req]
-  (let [id (server_req_param req "id")]
-    (server_json {"memories" (memory-recent DB id 20)})))
+  (let [id       (server_req_param req "id")
+        ivs      (db_query DB
+                   "SELECT event_type, 0 as weight, detail, created_at, '' as target_name
+                    FROM clone_memories
+                    WHERE clone_id=? AND event_type IN ('interview','baseline-B0','monologue')
+                    ORDER BY id DESC LIMIT 10" [id])
+        rels     (db_query DB
+                   "SELECT m.event_type, m.weight, m.detail, m.created_at,
+                           COALESCE(c.name,'') as target_name
+                    FROM clone_memories m
+                    LEFT JOIN clones c ON m.target_id=c.id
+                    WHERE m.clone_id=?
+                    AND m.event_type NOT IN ('interview','baseline-B0','monologue')
+                    ORDER BY m.id DESC LIMIT 20" [id])]
+    (server_json {"memories" (flatten [ivs rels])})))
 
 (defn handle-identity [req]
   (server_json {"identities" (identity-all DB)}))
@@ -322,6 +354,65 @@
   }))
 
 ;; 마을 뉴스 — conflict + school 이벤트 통합 (최근 40건)
+;; ── 알바 현황 ─────────────────────────────────────────────
+(defn handle-pt-status [req]
+  (let [status (pt-status DB)]
+    (server_json {"ok" 1 "data" status})))
+
+;; ── 클론 채팅방 (HTML) ────────────────────────────────────
+(define ROOM-HTML-PATH "/home/kimjin/kim/Desktop/kim/01_Active_Projects/ai-village-fl/app/room.html")
+
+(defn handle-clone-room [req]
+  (server_html (file_read ROOM-HTML-PATH)))
+
+;; ── 채팅 GET: 대화 이력 조회 ─────────────────────────────
+(defn handle-clone-chat-get [req]
+  (let [id (server_req_param req "id")]
+    (server_json {
+      "clone_id" id
+      "history"  (chat-history DB id 50)})))
+
+;; ── 채팅 POST: 메시지 전송 + 응답 생성 ──────────────────
+(defn handle-clone-chat-post [req]
+  (let [id       (server_req_param req "id")
+        body     (get req "body")
+        user-msg (get body "message")]
+    (if (or (= user-msg nil) (= user-msg ""))
+      (server_status 400 {"error" "message required"})
+      (do
+        (chat-add DB id "user" user-msg)
+        (let [raw-ans (chat-respond DB id user-msg)
+              answer  (if (= raw-ans nil) "..." raw-ans)]
+          (chat-add DB id "clone" answer)
+          (needs-satisfy DB id "loneliness" 5.0)
+          (server_json {"ok" 1 "answer" answer}))))))
+
+;; ── 채팅 초기화 ───────────────────────────────────────────
+(defn handle-clone-chat-clear [req]
+  (let [id (server_req_param req "id")]
+    (do
+      (db_exec DB "DELETE FROM clone_chat WHERE clone_id=?" [id])
+      (server_json {"ok" 1}))))
+
+;; ── 저장소 GET ───────────────────────────────────────────
+(defn handle-clone-storage-get [req]
+  (let [id (server_req_param req "id")]
+    (server_json {
+      "clone_id" id
+      "storage"  (storage-all DB id)})))
+
+;; ── 저장소 POST (key=value 저장) ─────────────────────────
+(defn handle-clone-storage-set [req]
+  (let [id    (server_req_param req "id")
+        body  (get req "body")
+        key   (get body "key")
+        value (get body "value")]
+    (if (or (= key nil) (= value nil))
+      (server_status 400 {"error" "key and value required"})
+      (do
+        (storage-set DB id key value)
+        (server_json {"ok" 1 "key" key})))))
+
 (defn handle-news [req]
   (let [conflicts (news-recent DB 30)
         school-news (db_query DB
@@ -739,6 +830,14 @@
 (server_get  "/inbox-activity"  "handle-inbox-activity")
 (server_get  "/news"            "handle-news")
 (server_get  "/school-stats"   "handle-school-stats")
+(server_get  "/pt/status"      "handle-pt-status")
+;; 클론 채팅방
+(server_get  "/village/clone/:id"         "handle-clone-room")
+(server_get  "/clone/:id/chat"            "handle-clone-chat-get")
+(server_post "/clone/:id/chat"            "handle-clone-chat-post")
+(server_post "/clone/:id/chat/clear"      "handle-clone-chat-clear")
+(server_get  "/clone/:id/storage"         "handle-clone-storage-get")
+(server_post "/clone/:id/storage"         "handle-clone-storage-set")
 (server_post "/news-generate"  "handle-news-generate")
 (server_get  "/village"         "handle-village")
 (server_post "/tick"            "handle-tick")
@@ -864,25 +963,50 @@
                       FROM clone_memories m JOIN clones c ON m.target_id=c.id
                       WHERE m.clone_id=? GROUP BY m.target_id ORDER BY score DESC LIMIT 1"
                      [cid])
+        ;; 실제 최근 메시지 컨텍스트 (inbox + sent)
+        inbox-rows (db_query db
+                     "SELECT c.name as from_name, m.channel, m.body
+                      FROM messages m JOIN clones c ON m.from_id=c.id
+                      WHERE m.to_id=? ORDER BY m.id DESC LIMIT 2" [cid])
+        sent-rows  (db_query db
+                     "SELECT c.name as to_name, m.channel, m.body
+                      FROM messages m JOIN clones c ON m.to_id=c.id
+                      WHERE m.from_id=? ORDER BY m.id DESC LIMIT 2" [cid])
+        sns-rows   (db_query db
+                     "SELECT c.name as to_name, m.body
+                      FROM messages m JOIN clones c ON m.to_id=c.id
+                      WHERE m.from_id=? AND m.channel='sns' ORDER BY m.id DESC LIMIT 2" [cid])
+        msg-str (str
+          (if (> (length inbox-rows) 0)
+            (str "받은메시지: "
+              (reduce (fn [s r] (str s (get r "from_name") "→나[" (get r "channel") "]\"" (str-replace (str-replace (get r "body") "\n" " ") "\r" " ") "\" ")) "" inbox-rows))
+            "")
+          (if (> (length sent-rows) 0)
+            (str " 보낸메시지: "
+              (reduce (fn [s r] (str s "나→" (get r "to_name") "[" (get r "channel") "]\"" (str-replace (str-replace (get r "body") "\n" " ") "\r" " ") "\" ")) "" sent-rows))
+            "")
+          (if (> (length sns-rows) 0)
+            (str " SNS올림: "
+              (reduce (fn [s r] (str s "\"" (str-replace (str-replace (get r "body") "\n" " ") "\r" " ") "\" ")) "" sns-rows))
+            ""))
         prev       (db_query db
                      "SELECT detail FROM clone_memories
                       WHERE clone_id=? AND event_type IN ('interview','monologue')
-                      ORDER BY id DESC LIMIT 3" [cid])
+                      ORDER BY id DESC LIMIT 2" [cid])
         prev-str   (interview-history-str prev)
-        work-str   (work-context-str db cid)
-        ctx (str
-              "너는 AI 마을의 클론 " cname "이다.\n"
-              "성격: " persona "\n"
-              "가치관: " (if (= idn nil) "?" (get idn "clone_values")) "\n"
-              "피로도: " (floor fat) "% / 외로움: " (floor loneliness) "%\n"
-              "가장 친한 상대: " (if (> (length top-aff) 0)
-                (str (get (nth top-aff 0) "tname") "(" (get (nth top-aff 0) "score") "점)")
-                "없음") "\n"
-              work-str
-              prev-str
-              "질문: " question "\n\n"
-              "1인칭 한국어로 2문장 이내 솔직하게 대답해라.")
-        answer (ollama-ask-clone cid ctx)]
+        sys-p (str
+                "너는 " cname "이다. AI 마을에 사는 주민, 성격 " persona "."
+                " 질문에 1인칭으로 직접 솔직하게 답해라. 소개나 어시스턴트 멘트 금지."
+                " 예시: Q:힘들지않아? A:솔직히 요즘 좀 그래.")
+        user-p (str
+                "내 상태: 피로" (floor fat) "% 외로움" (floor loneliness) "%"
+                " 가장친한상대:" (if (> (length top-aff) 0)
+                  (str (get (nth top-aff 0) "tname") "(" (get (nth top-aff 0) "score") "점)") "없음")
+                (if (= msg-str "") "" (str " | 최근활동: " msg-str))
+                prev-str
+                " | 질문: \"" question "\""
+                " | 위 상황 반영해서 솔직하게 2문장 이내로 답해라.")
+        answer (groq-chat sys-p user-p)]
     (if (not (= answer nil))
       (do
         (db_insert db "clone_memories" {
@@ -893,8 +1017,8 @@
           "detail"     (str "Q: " question " / A: " answer)
           "created_at" (now_iso)
         })
-        (println (str "  [자동인터뷰] " cname " Q:" question)))
-      (println (str "  [자동인터뷰] " cname " 응답없음 — 건너뜀")))))
+        (println (str "  [자동인터뷰] " cname " Q:" question " A:" (str-slice answer 0 40))))
+      (println (str "  [자동인터뷰] " cname " 응답없음")))))
 
 (defn auto-interview-tick []
   (let [clones (clones-list DB)
@@ -1067,6 +1191,187 @@
                     "total" (* (length clones) (length BASELINE-QUESTIONS))}))))
 
 (server_get  "/admin/interview/baseline" "handle-admin-baseline")
+
+(defn handle-admin-interview-now [req]
+  (let [clones (clones-list DB)]
+    (map (fn [clone]
+      (auto-interview-one DB clone)) clones)
+    (server_json {"status" "ok" "count" (length clones)})))
+
+(server_get "/admin/interview/now" "handle-admin-interview-now")
+
+;; ── 클론 간 직접 대화 (clone-to-clone dialog) ─────────────
+;; POST /admin/dialog { "a": 1, "b": 8, "turns": 6, "opener": "텍스트" }
+;; Groq로 두 클론이 번갈아 대화, clone_memories에 저장
+(defn dialog-turn [db me-clone you-clone history]
+  (let [me-id   (get me-clone "id")
+        me-name (get me-clone "name")
+        me-pers (get me-clone "personality")
+        you-name (get you-clone "name")
+        needs   (let [rows (db_query db "SELECT * FROM clone_needs WHERE clone_id=?" [me-id])]
+                  (if (> (length rows) 0) (nth rows 0) nil))
+        lon     (floor (* 1.0 (if (= needs nil) 30 (get needs "loneliness"))))
+        anx     (floor (* 1.0 (if (= needs nil) 30 (get needs "anxiety"))))
+        hist-str (reduce (fn [s m] (str s "[" (get m "speaker") "] " (get m "text") " | ")) "" history)
+        sys-p (str
+          "너는 " me-name "이다. 성격: " me-pers ". 반말만. 1~2문장 최대."
+          " 소개/존댓말/해결사/어시스턴트 멘트 절대 금지."
+          " 지금 " you-name "와 직접 대화 중이다. 감정 그대로 말해라."
+          " 예시: '그래.' '왜 그랬어.' '몰랐어.' '..알겠어.'")
+        user-p (str
+          "현재 상태: 외로움" lon "% 불안" anx "%."
+          " 대화 기록: " hist-str
+          " " you-name "가 방금 말했다: \"" (get (nth history (- (length history) 1)) "text") "\""
+          " 이 말에만 집중해서 짧게 답해라.")
+        raw-ans  (groq-chat sys-p user-p)
+        fallback (fallback-response me-clone me-pers needs)]
+    (if (= raw-ans nil) fallback raw-ans)))
+
+(defn dialog-loop [db speaker listener history n]
+  (if (<= n 0)
+    history
+    (let [reply (dialog-turn db speaker listener history)]
+      (if (= reply nil)
+        history
+        (dialog-loop db listener speaker
+          (append history {"speaker" (get speaker "name") "text" reply})
+          (- n 1))))))
+
+(defn run-dialog [db clone-a clone-b opener turns]
+  (let [init (list {"speaker" (get clone-a "name") "text" opener})]
+    (dialog-loop db clone-b clone-a init turns)))
+
+(defn handle-admin-dialog [req]
+  (let [body   (get req "body")
+        id-a   (get body "a")
+        id-b   (get body "b")
+        turns  (if (= (get body "turns") nil) 6 (get body "turns"))
+        opener (if (= (get body "opener") nil) "안녕." (get body "opener"))
+        ca     (clone-get DB id-a)
+        cb     (clone-get DB id-b)]
+    (if (or (= ca nil) (= cb nil))
+      (server_status 400 {"error" "clone not found"})
+      (let [dialog (run-dialog DB ca cb opener turns)]
+        ;; 대화 내용을 양쪽 clone_memories에 저장
+        (map (fn [line]
+          (let [spk-name (get line "speaker")
+                txt      (get line "text")
+                target-id (if (= spk-name (get ca "name")) id-b id-a)]
+            (db_insert DB "clone_memories" {
+              "clone_id"   (if (= spk-name (get ca "name")) id-a id-b)
+              "target_id"  target-id
+              "event_type" "clone-dialog"
+              "detail"     txt
+              "weight"     5
+              "created_at" (now_iso)}))) dialog)
+        (server_json {"ok" 1 "dialog" dialog "turns" (length dialog)})))))
+
+(server_post "/admin/dialog" "handle-admin-dialog")
+
+;; ── 마을 위기 이벤트 시스템 ──────────────────────────────────
+;; 위기 종류: food (식량 부족), economy (경제 붕괴), blackout (정전)
+;; village_config: crisis_<type> = "active" / 없으면 없는 것
+
+(defn crisis-active? [db crisis-type]
+  (let [rows (db_query db "SELECT value FROM village_config WHERE key=?"
+                [(str "crisis_" crisis-type)])]
+    (and (> (length rows) 0) (= (get (nth rows 0) "value") "active"))))
+
+(defn crisis-start [db crisis-type]
+  (db_exec db
+    "INSERT OR REPLACE INTO village_config(key,value) VALUES(?,?)"
+    [(str "crisis_" crisis-type) "active"]))
+
+(defn crisis-end [db crisis-type]
+  (db_exec db "DELETE FROM village_config WHERE key=?"
+    [(str "crisis_" crisis-type)]))
+
+;; 위기 발동 시 전체 클론 메모리 + SNS 기록
+(defn crisis-broadcast [db crisis-type]
+  (let [clones  (db_query db "SELECT id, name, personality FROM clones" [])
+        news-txt (cond
+          (= crisis-type "food")
+            "🚨 마을 긴급 공지: 공급망 붕괴로 식량이 부족합니다. 식당 가격 3배, 편의점 도시락·컵라면 품절."
+          (= crisis-type "economy")
+            "🚨 마을 긴급 공지: 경기 침체. 임금 지급 일시 중단, 물가 급등."
+          "🚨 마을 긴급 공지: 비상사태 발생.")]
+    (do
+      (map (fn [clone]
+        (let [cid  (get clone "id")
+              cname (get clone "name")
+              persona (get clone "personality")
+              reaction (cond
+                (= persona "GUARDIAN")    (str news-txt " 진우: 마을을 지켜야 한다. 비상 대책이 필요해.")
+                (= persona "LEADER")      (str news-txt " 하준: 내가 나서서 해결하겠다. 모두 집결해.")
+                (= persona "ANALYZER")    (str news-txt " 서이: 데이터를 보면 이미 예측 가능했던 일이야.")
+                (= persona "RESEARCHER")  (str news-txt " 아인: 비축해둔 게 없어... 어떻게 하지.")
+                (= persona "EXPLORER")    (str news-txt " 루나: 오히려 흥미로운 상황인데. 어떻게 적응할지 보자.")
+                (= persona "CREATOR")     (str news-txt " 새봄: 이럴 때일수록 뭔가 만들고 싶어. 아이디어가 넘쳐.")
+                (= persona "COMMUNICATOR") (str news-txt " 솔/이루: 다들 어떻게 할 거야? SNS 올려야겠다.")
+                (= persona "INTEGRATOR")  (str news-txt " 온: 서로 도우면 버틸 수 있어. 함께 해야 해.")
+                news-txt)]
+          (do
+            (db_insert db "clone_memories" {
+              "clone_id"   cid
+              "event_type" "village-crisis"
+              "weight"     -15.0
+              "detail"     reaction
+              "target_id"  0
+              "created_at" (now_iso)
+            })
+            (db_insert db "sns_logs" {
+              "clone_id"     cid
+              "action"       (str "crisis-post:" reaction)
+              "points_earned" -5
+              "created_at"   (now_iso)
+            })
+            ;; 불안감 상승
+            (needs-raise db cid "anxiety" 20.0)
+            ;; 허기 가속 (스트레스)
+            (needs-raise db cid "hunger" 10.0)
+            (println (str "  [🚨위기] " cname ": " persona " 반응 기록")))))
+        clones)
+      nil)))
+
+(defn handle-admin-crisis [req]
+  (let [body    (get req "body")
+        action  (get body "action")
+        ctype   (if (= (get body "type") nil) "food" (get body "type"))]
+    (cond
+      (= action "start")
+        (do
+          (crisis-start DB ctype)
+          (crisis-broadcast DB ctype)
+          (server_json {"ok" true "crisis" ctype "status" "active"
+                        "msg" (str ctype " 위기 발동 완료. 10개 클론 반응 기록됨.")}))
+      (= action "end")
+        (do
+          (crisis-end DB ctype)
+          (server_json {"ok" true "crisis" ctype "status" "ended"}))
+      (= action "status")
+        (server_json {"food"     (crisis-active? DB "food")
+                      "economy"  (crisis-active? DB "economy")
+                      "blackout" (crisis-active? DB "blackout")})
+      (server_status 400 {"error" "action must be start|end|status"}))))
+
+(server_post "/admin/crisis" "handle-admin-crisis")
+(server_get  "/admin/crisis" "handle-admin-crisis")
+
+;; ── 회사 API ──────────────────────────────────────────────
+(defn handle-companies [req]
+  (server_json {"companies" (company-overview DB)
+                "events"    (company-events-recent DB 20)}))
+
+(defn handle-company-member [req]
+  (let [id  (server_req_param req "id")
+        mem (company-member-get DB id)]
+    (if (= mem nil)
+      (server_status 404 {"error" "no_company"})
+      (let [colleagues (company-colleagues DB id (get mem "company_id"))]
+        (server_json {"member" mem "colleagues" colleagues})))))
+
+(server_get "/companies"          "handle-companies")
+(server_get "/company/member/:id" "handle-company-member")
 
 ;; ── 클론 독백 시스템 (클론이 스스로 Ollama를 찾아감) ──────────────
 
@@ -1369,5 +1674,19 @@
   nil)
 
 (server_sse "/observe/stream" "handle-observe-stream")
+
+;; ── Discord 봇 방식 WebSocket 핸들러 ─────────────────────
+(defn handle-bot-ws-upgrade [req]
+  nil)  ;; 모든 WS 연결 허용
+
+(defn handle-bot-ws-message [session-id data]
+  (bot-handle-message DB session-id data))
+
+(defn handle-bot-ws-close [session-id]
+  (bot-unregister DB session-id))
+
+(server_on_upgrade    "handle-bot-ws-upgrade")
+(server_on_ws_message "handle-bot-ws-message")
+(server_on_ws_close   "handle-bot-ws-close")
 
 (server_start 39100)

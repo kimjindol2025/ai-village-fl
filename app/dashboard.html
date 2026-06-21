@@ -116,6 +116,26 @@
   .meal-done { background:#14532d; color:#86efac; }
   .meal-miss { background:#1e293b; color:#475569; }
 
+  /* 채팅 버튼 */
+  .chat-btn {
+    margin-left:auto; font-size:10px; padding:2px 8px; border-radius:4px;
+    background:#1e293b; color:#64748b; text-decoration:none; font-weight:600;
+    border:1px solid var(--border); transition:all .15s; white-space:nowrap;
+  }
+  .chat-btn:hover { background:#6366f1; color:#fff; border-color:#6366f1; }
+  .chat-btn.online { background:#052e16; color:#86efac; border-color:#166534; }
+  .chat-btn.online:hover { background:#166534; }
+
+  /* 봇 연결 상태 바 */
+  .bot-status-bar {
+    display:flex; align-items:center; gap:8px; padding:7px 14px;
+    background:#0f1117; border-bottom:1px solid var(--border);
+    font-size:11px; color:var(--muted);
+  }
+  .bot-dot { width:7px; height:7px; border-radius:50%; background:#ef4444; transition:background .3s; flex-shrink:0; }
+  .bot-dot.on { background:#22c55e; animation:pulse 2s infinite; }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.5} }
+
   /* 욕구 히트맵 */
   .hm-grid { display:grid; grid-template-columns:auto repeat(7,1fr); gap:3px; font-size:10px; }
   .hm-head { color:#64748b; text-align:center; padding:2px 0; font-weight:700; font-size:9px; }
@@ -438,6 +458,38 @@
   .loading-center { padding:40px; text-align:center; color:var(--muted) }
   .sb-420 { max-height:420px !important }
   .sb-460 { max-height:460px !important }
+
+  /* 더보기 버튼 */
+  .more-btn {
+    display:block; width:100%; margin-top:8px;
+    background:none; border:1px dashed var(--border); color:var(--muted);
+    padding:5px 0; border-radius:6px; cursor:pointer; font-size:11px; font-weight:600;
+    text-align:center; transition:all .15s;
+  }
+  .more-btn:hover { border-color:#6366f1; color:#6366f1; }
+
+  /* 알바 섹션 */
+  .pt-slot-row { display:flex; align-items:center; gap:10px; padding:7px 0; border-bottom:1px solid var(--border); font-size:12px; }
+  .pt-slot-row:last-child { border-bottom:none; }
+  .pt-slot-icon { font-size:16px; width:22px; }
+  .pt-slot-name { flex:1; font-weight:600; }
+  .pt-slot-bar { width:80px; height:6px; background:var(--border); border-radius:3px; overflow:hidden; }
+  .pt-slot-fill { height:100%; background:linear-gradient(90deg,#22c55e,#16a34a); border-radius:3px; }
+  .pt-slot-cnt { font-size:11px; color:var(--muted); width:36px; text-align:right; }
+  .pt-worker-row { display:flex; align-items:center; gap:8px; padding:5px 0; border-bottom:1px solid var(--border); font-size:12px; }
+  .pt-worker-row:last-child { border-bottom:none; }
+  .pt-worker-name { width:80px; font-weight:600; }
+  .pt-worker-job { flex:1; color:#fbbf24; }
+  .pt-worker-bar { width:60px; height:5px; background:var(--border); border-radius:3px; overflow:hidden; }
+  .pt-worker-fill { height:100%; background:linear-gradient(90deg,#3b82f6,#06b6d4); border-radius:3px; }
+  .pt-worker-pct { width:32px; text-align:right; color:var(--muted); font-size:11px; }
+  .pt-history-row { display:flex; align-items:center; gap:8px; padding:4px 0; font-size:11px; border-bottom:1px solid var(--border); }
+  .pt-history-row:last-child { border-bottom:none; }
+  .pt-history-name { width:70px; font-weight:600; }
+  .pt-history-job { flex:1; color:var(--muted); }
+  .pt-history-pay { color:#22c55e; font-weight:700; }
+  .pt-history-time { color:var(--muted); font-size:10px; }
+
   .badge-xs  { font-size:9px !important; padding:1px 4px !important }
   .badge-xs2 { font-size:9px !important; padding:1px 5px !important }
   .badge-sm3 { font-size:10px !important; padding:1px 5px !important; border-radius:3px !important; font-weight:700 !important }
@@ -593,6 +645,21 @@
 <!-- 토스트 -->
 <div id="admin-toast"></div>
 
+<!-- 봇 연결 상태 바 -->
+<div class="bot-status-bar" id="bot-status-bar">
+  <span class="bot-dot" id="bot-dot"></span>
+  <span id="bot-label">봇 연결 중...</span>
+  <span style="margin-left:auto;color:#4b5563" id="bot-online-count"></span>
+</div>
+
+<!-- 🚨 마을 위기 배너 (위기 시 자동 표시) -->
+<div id="crisis-banner" style="display:none;background:#7f1d1d;border-bottom:2px solid #ef4444;padding:8px 16px;align-items:center;gap:12px;font-size:13px">
+  <span style="font-size:18px">🚨</span>
+  <span id="crisis-banner-text" style="color:#fca5a5;font-weight:700;flex:1"></span>
+  <span id="crisis-banner-detail" style="color:#fecaca;font-size:11px"></span>
+  <button onclick="endCrisis()" style="background:#ef4444;color:#fff;border:none;border-radius:6px;padding:4px 12px;cursor:pointer;font-size:11px">종료</button>
+</div>
+
 <!-- 대시보드 탭 -->
 <div id="tab-dashboard" class="tab-panel active">
 <div class="layout">
@@ -622,6 +689,14 @@
     <div class="section-title">🏆 포인트 순위</div>
     <div class="section-body">
       <div id="leaderboard"></div>
+    </div>
+  </div>
+
+  <!-- 🏢 회사 현황 -->
+  <div class="section">
+    <div class="section-title">🏢 회사 현황 <span class="cnt" id="company-cnt">–</span></div>
+    <div class="section-body">
+      <div id="company-panel"></div>
     </div>
   </div>
 
@@ -787,6 +862,25 @@
     </div>
   </div>
 
+  <!-- 알바 현황 -->
+  <div class="section">
+    <div class="section-title">💼 알바 현황 <span class="cnt" id="pt-cnt">0명 근무중</span></div>
+    <div class="section-body">
+      <!-- 슬롯 요약 -->
+      <div style="font-size:10px;color:var(--muted);margin-bottom:6px">슬롯 현황</div>
+      <div id="pt-slots" style="margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:10px"></div>
+      <!-- 근무 중 -->
+      <div style="font-size:10px;color:var(--muted);margin-bottom:4px">근무 중</div>
+      <div id="pt-workers"></div>
+      <!-- 지원 대기 -->
+      <div style="font-size:10px;color:var(--muted);margin:8px 0 4px">지원 대기</div>
+      <div id="pt-queue"></div>
+      <!-- 완료 이력 -->
+      <div style="font-size:10px;color:var(--muted);margin:8px 0 4px">완료 이력</div>
+      <div id="pt-history"></div>
+    </div>
+  </div>
+
   <!-- 마을 뉴스 -->
   <div class="section full-feed">
     <div class="section-title">📰 마을 뉴스 <span class="cnt" id="news-cnt">0</span></div>
@@ -916,6 +1010,56 @@
 <div id="tab-admin" class="tab-panel">
 <div class="admin-wrap">
 
+  <!-- 🚨 마을 위기 제어판 -->
+  <div class="admin-card" style="border:1px solid #ef444440">
+    <div class="admin-card-head" style="color:#ef4444">
+      🚨 마을 위기 이벤트
+      <span id="crisis-status-badge" style="font-size:11px;font-weight:400;color:var(--muted)">상태 로딩 중...</span>
+    </div>
+    <div class="admin-card-body">
+      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px">
+        <button onclick="triggerCrisis('food')"
+          style="background:#7f1d1d;color:#fca5a5;border:1px solid #ef444460;border-radius:6px;padding:6px 14px;cursor:pointer;font-size:12px">
+          🍚 식량 부족 발동
+        </button>
+        <button onclick="triggerCrisis('economy')"
+          style="background:#422006;color:#fed7aa;border:1px solid #f9731660;border-radius:6px;padding:6px 14px;cursor:pointer;font-size:12px">
+          💸 경제 붕괴 발동
+        </button>
+        <button onclick="triggerCrisis('blackout')"
+          style="background:#1e1b4b;color:#c7d2fe;border:1px solid #818cf860;border-radius:6px;padding:6px 14px;cursor:pointer;font-size:12px">
+          🔌 정전 발동
+        </button>
+        <button onclick="endCrisis()"
+          style="background:#14532d;color:#86efac;border:1px solid #22c55e60;border-radius:6px;padding:6px 14px;cursor:pointer;font-size:12px">
+          ✅ 전체 위기 종료
+        </button>
+      </div>
+      <div id="crisis-reactions" style="font-size:11px;color:var(--muted);max-height:180px;overflow-y:auto"></div>
+    </div>
+  </div>
+
+  <!-- 클론 간 대화 실험 -->
+  <div class="admin-card">
+    <div class="admin-card-head">🗣 클론 간 대화 (clone-to-clone)</div>
+    <div class="admin-card-body">
+      <div style="display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+        <select id="dialog-a" style="flex:1;padding:6px;background:var(--bg2);color:var(--text);border:1px solid var(--border);border-radius:6px;font-size:12px"></select>
+        <span style="padding:6px;color:var(--muted)">×</span>
+        <select id="dialog-b" style="flex:1;padding:6px;background:var(--bg2);color:var(--text);border:1px solid var(--border);border-radius:6px;font-size:12px"></select>
+        <input id="dialog-turns" type="number" value="6" min="2" max="20"
+          style="width:60px;padding:6px;background:var(--bg2);color:var(--text);border:1px solid var(--border);border-radius:6px;font-size:12px">
+        <button onclick="startDialog()"
+          style="background:#3b82f6;color:#fff;border:none;border-radius:6px;padding:6px 14px;cursor:pointer;font-size:12px">
+          대화 시작
+        </button>
+      </div>
+      <input id="dialog-opener" type="text" placeholder='오프닝 대사 (기본: "안녕.")'
+        style="width:100%;padding:6px 8px;background:var(--bg2);color:var(--text);border:1px solid var(--border);border-radius:6px;font-size:12px;box-sizing:border-box;margin-bottom:8px">
+      <div id="dialog-result" style="font-size:12px;line-height:1.7;max-height:300px;overflow-y:auto"></div>
+    </div>
+  </div>
+
   <!-- DB 현황 -->
   <div class="admin-card">
     <div class="admin-card-head">
@@ -1010,6 +1154,52 @@
 <script>
 const API = '';  // same origin
 
+// ── 대시보드 봇 WS 연결 (Discord 봇 방식) ──────────────
+let botWs = null;
+const botOnline = new Set();  // 현재 채팅 중인 clone_id 집합
+
+function connectBotWS() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  botWs = new WebSocket(proto + '://' + location.host);
+
+  botWs.onopen = () => {
+    // 대시보드는 "observer" 모드 — clone_id 0으로 연결
+    botWs.send(JSON.stringify({type: 'dashboard_connect'}));
+    document.getElementById('bot-dot').classList.add('on');
+    document.getElementById('bot-label').textContent = '봇 연결됨 — 각 클론 카드에서 채팅 가능';
+  };
+
+  botWs.onmessage = (e) => {
+    let msg;
+    try { msg = JSON.parse(e.data); } catch { return; }
+    // 연결된 클론 목록 업데이트
+    if (msg.type === 'user_joined')  { botOnline.add(msg.clone_id); refreshBotCount(); }
+    if (msg.type === 'user_left')    { botOnline.delete(msg.clone_id); refreshBotCount(); }
+    if (msg.type === 'error' && msg.msg === 'unknown: dashboard_connect') {
+      // 정상 — dashboard_connect는 unknown이지만 WS는 연결됨
+    }
+  };
+
+  botWs.onclose = () => {
+    document.getElementById('bot-dot').classList.remove('on');
+    document.getElementById('bot-label').textContent = '봇 재연결 중...';
+    setTimeout(connectBotWS, 4000);
+  };
+
+  botWs.onerror = () => botWs.close();
+
+  // 핑 유지
+  setInterval(() => {
+    if (botWs && botWs.readyState === WebSocket.OPEN)
+      botWs.send(JSON.stringify({type:'ping'}));
+  }, 25000);
+}
+
+function refreshBotCount() {
+  const el = document.getElementById('bot-online-count');
+  if (el) el.textContent = botOnline.size > 0 ? `💬 ${botOnline.size}명 채팅 중` : '';
+}
+
 // CSP-safe: data-w/data-color 속성 → element.style 적용 (style 속성은 CSP 차단, DOM 조작은 허용)
 function applyDynStyles(el) {
   el.querySelectorAll('[data-w]').forEach(e => { e.style.width = e.getAttribute('data-w') + '%'; });
@@ -1025,6 +1215,25 @@ function timeAgo(isoStr) {
   return d.toLocaleTimeString('ko-KR', {hour:'2-digit', minute:'2-digit'});
 }
 function fmtNum(n) { return Number(n).toLocaleString('ko-KR'); }
+
+// ── 더보기 패턴: 기본 5개 표시, 나머지 접기 ─────────────
+const _expanded = {};
+function renderList(containerId, items, renderFn, limit=5) {
+  const el = document.getElementById(containerId);
+  if (!el) return;
+  const isExp = _expanded[containerId];
+  const showing = isExp ? items : items.slice(0, limit);
+  el.innerHTML = showing.map(renderFn).join('');
+  if (items.length > limit) {
+    const rest = items.length - limit;
+    const btn = document.createElement('button');
+    btn.className = 'more-btn';
+    btn.textContent = isExp ? '▲ 접기' : `▼ 더보기 (+${rest}개)`;
+    btn.onclick = () => { _expanded[containerId] = !isExp; renderList(containerId, items, renderFn, limit); };
+    el.appendChild(btn);
+  }
+  applyDynStyles(el);
+}
 
 const PERSONA_SHORT = {
   GUARDIAN:'가디언', LEADER:'리더', ANALYZER:'분석가',
@@ -1157,11 +1366,15 @@ async function loadClones() {
       ? `<span class="meal-chip meal-done">${m.icon} ${meals[m.key].split(' ')[0]}</span>`
       : `<span class="meal-chip meal-miss">${m.icon} ${m.label}</span>`
     ).join('');
+    const online = botOnline.has(c.id);
     return `<div class="clone-card" data-clone-id="${c.id}">
       <div class="clone-top">
         <span class="persona-badge p-${c.personality}">${PERSONA_SHORT[c.personality]||c.personality}</span>
         <span class="clone-name">${c.name}</span>
         ${job ? `<span class="job-badge">${job.job_name}</span>` : ''}
+        <a class="chat-btn${online?' online':''}" href="/village/clone/${c.id}" title="채팅방 열기">
+          ${online ? '🟢' : '💬'} 채팅
+        </a>
       </div>
       <div class="clone-stats">
         <span class="stat-label">포인트</span><span class="stat-val">${fmtNum(c.points)}</span>
@@ -1325,6 +1538,54 @@ async function loadEconomy() {
   }).join('');
 }
 
+// ── 🏢 회사 현황 ──────────────────────────────────────
+async function loadCompanies() {
+  const r = await fetch(API + '/companies').then(r=>r.json()).catch(()=>({companies:[],events:[]}));
+  const cos = r.companies || [];
+  const evts = (r.events || []).slice(0,8);
+  const el = document.getElementById('company-panel');
+  if (!el) return;
+
+  const industryColor = {media:'#8b5cf6', research:'#3b82f6', retail:'#f59e0b',
+    security:'#ef4444', creative:'#10b981', logistics:'#64748b', analytics:'#06b6d4'};
+  const rankBadge = {'CEO/수석':'#f59e0b','팀장':'#8b5cf6','과장':'#3b82f6','사원':'#22c55e','인턴':'#64748b'};
+
+  document.getElementById('company-cnt').textContent = cos.filter(c=>c.headcount>0).length + '개 가동';
+
+  const coHtml = cos.filter(c=>c.headcount>0).map(co => {
+    const col = industryColor[co.industry] || '#64748b';
+    const mems = (co.members||'').split(', ').filter(Boolean).map(m => {
+      const match = m.match(/^(.+)\((.+)\)$/);
+      if (!match) return `<span>${m}</span>`;
+      const [,name,rank] = match;
+      const rc = rankBadge[rank] || '#64748b';
+      return `<span style="display:inline-flex;align-items:center;gap:4px;margin-right:8px">
+        <span style="font-size:10px;background:${rc}22;color:${rc};border-radius:4px;padding:1px 6px">${rank}</span>
+        <span style="font-size:12px">${name}</span>
+      </span>`;
+    }).join('');
+    return `<div style="border-left:3px solid ${col};padding:6px 10px;margin-bottom:8px;background:${col}0a;border-radius:0 6px 6px 0">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
+        <span style="font-weight:700;font-size:12px">${co.name}</span>
+        <span style="font-size:10px;color:${col};background:${col}22;border-radius:4px;padding:1px 6px">${co.industry}</span>
+        <span style="font-size:10px;color:var(--muted);margin-left:auto">${co.headcount}명</span>
+      </div>
+      <div style="flex-wrap:wrap;display:flex;gap:4px">${mems}</div>
+    </div>`;
+  }).join('');
+
+  const evtHtml = evts.length > 0
+    ? `<div style="margin-top:10px;border-top:1px solid var(--border);padding-top:8px">
+        <div style="font-size:10px;color:var(--muted);margin-bottom:6px">📋 최근 이벤트</div>
+        ${evts.map(e => `<div style="font-size:11px;color:#cbd5e1;margin-bottom:3px;display:flex;gap:8px">
+          <span style="color:var(--muted);min-width:60px">${e.company_name}</span>
+          <span>${e.detail}</span>
+        </div>`).join('')}
+      </div>` : '';
+
+  el.innerHTML = coHtml + evtHtml;
+}
+
 // ── 직업 현황 ─────────────────────────────────────────
 async function loadWork() {
   const r = await fetch(API + '/work').then(r=>r.json()).catch(()=>({jobs:[]}));
@@ -1407,9 +1668,9 @@ async function loadComms() {
 // ── SNS 활동 로그 ─────────────────────────────────────
 async function loadSnsLog() {
   const r = await fetch(API + '/feed').then(r=>r.json());
-  const feed = (r.sns || []).slice(0, 25);
+  const feed = r.sns || [];
   const actLabel = {like:'좋아요', comment:'댓글', share:'공유'};
-  document.getElementById('sns-log').innerHTML = feed.map(s => {
+  renderList('sns-log', feed, s => {
     const cls = s.action === 'like' ? 'act-sns' : s.action === 'share' ? 'act-reply' : 'act-sns';
     return `<div class="log-line">
       <span class="ts">${timeAgo(s.created_at)}</span>
@@ -1417,7 +1678,7 @@ async function loadSnsLog() {
       <span class="ml-5">${s.name}</span>
       <span class="${cls} ml-5">• ${actLabel[s.action]||s.action} +${s.points_earned}pt</span>
     </div>`;
-  }).join('');
+  });
 }
 
 // ── 인터뷰 피드 ──────────────────────────────────────
@@ -1436,38 +1697,38 @@ async function loadInterviewFeed() {
       .forEach(m => all.push({...m, clone}));
   });
   all.sort((a,b) => new Date(b.created_at) - new Date(a.created_at));
-  const top = all.slice(0, 30);
 
-  document.getElementById('interview-feed').innerHTML = top.length === 0
-    ? '<span class="c-muted-xs">인터뷰 기록 없음</span>'
-    : top.map(m => {
-      const isMono = m.event_type === 'monologue';
-      const isWork = m.event_type === 'work_done';
-      const detail = m.detail || '';
-      let q = '', a = detail;
-      // 독백: "[trigger] 내용" 형식
-      if (isMono && detail.startsWith('[')) {
-        const end = detail.indexOf('] ');
-        if (end > -1) { q = detail.slice(1, end); a = detail.slice(end+2); }
-      } else if (detail.startsWith('Q:')) {
-        const sep = detail.indexOf(' / A:');
-        if (sep > -1) { q = detail.slice(2, sep).trim(); a = detail.slice(sep+5).trim(); }
-      }
-      const borderColor = isMono ? '#f59e0b' : isWork ? '#22c55e' : '#6366f1';
-      const typeLabel = isMono ? `<span style="font-size:10px;color:#f59e0b">💭 독백</span>` :
-                        isWork ? `<span class="job-badge">퇴근</span>` : '';
-      const trigLabel = isMono && q ? `<span style="font-size:10px;color:var(--muted);margin-left:4px">${q}</span>` : '';
-      return `<div class="iv-item" style="border-left-color:${borderColor}">
-        <div class="iv-head">
-          <span class="persona-badge p-${m.clone.personality} badge-xs">${PERSONA_SHORT[m.clone.personality]||''}</span>
-          <span class="fw-600" style="font-size:12px">${m.clone.name}</span>
-          ${typeLabel}${trigLabel}
-          <span class="iv-time">${timeAgo(m.created_at)}</span>
-        </div>
-        ${!isMono && q ? `<div class="iv-q">Q. ${q}</div>` : ''}
-        <div class="iv-a">${a}</div>
-      </div>`;
-    }).join('');
+  if (all.length === 0) {
+    document.getElementById('interview-feed').innerHTML = '<span class="c-muted-xs">인터뷰 기록 없음</span>';
+    return;
+  }
+  renderList('interview-feed', all, m => {
+    const isMono = m.event_type === 'monologue';
+    const isWork = m.event_type === 'work_done';
+    const detail = m.detail || '';
+    let q = '', a = detail;
+    if (isMono && detail.startsWith('[')) {
+      const end = detail.indexOf('] ');
+      if (end > -1) { q = detail.slice(1, end); a = detail.slice(end+2); }
+    } else if (detail.startsWith('Q:')) {
+      const sep = detail.indexOf(' / A:');
+      if (sep > -1) { q = detail.slice(2, sep).trim(); a = detail.slice(sep+5).trim(); }
+    }
+    const borderColor = isMono ? '#f59e0b' : isWork ? '#22c55e' : '#6366f1';
+    const typeLabel = isMono ? `<span style="font-size:10px;color:#f59e0b">💭 독백</span>` :
+                      isWork ? `<span class="job-badge">퇴근</span>` : '';
+    const trigLabel = isMono && q ? `<span style="font-size:10px;color:var(--muted);margin-left:4px">${q}</span>` : '';
+    return `<div class="iv-item" style="border-left-color:${borderColor}">
+      <div class="iv-head">
+        <span class="persona-badge p-${m.clone.personality} badge-xs">${PERSONA_SHORT[m.clone.personality]||''}</span>
+        <span class="fw-600" style="font-size:12px">${m.clone.name}</span>
+        ${typeLabel}${trigLabel}
+        <span class="iv-time">${timeAgo(m.created_at)}</span>
+      </div>
+      ${!isMono && q ? `<div class="iv-q">Q. ${q}</div>` : ''}
+      <div class="iv-a">${a}</div>
+    </div>`;
+  });
 }
 
 // ── 메시지 피드 ──────────────────────────────────────
@@ -1481,11 +1742,11 @@ async function loadMsgFeed() {
     ...(phone.calls||[]).map(m=>({...m, channel:'phone'})),
     ...(sns.posts||[]).map(m=>({...m, channel:'sns'})),
     ...(email.emails||[]).map(m=>({...m, channel:'email'})),
-  ].sort((a,b)=>new Date(b.created_at)-new Date(a.created_at)).slice(0,50);
+  ].sort((a,b)=>new Date(b.created_at)-new Date(a.created_at));
 
   document.getElementById('feed-cnt').textContent = all.length;
   const chLabel = {phone:'📞 전화', sns:'📢 SNS', email:'📧 이메일'};
-  document.getElementById('msg-feed').innerHTML = all.map(m => {
+  renderList('msg-feed', all, m => {
     const body = (m.body||'').replace(/\n/g,' ').slice(0, 120);
     const toStr = m.to_name ? ` → <span class="msg-to">${m.to_name}</span>` : ' → <span class="msg-to">전체</span>';
     return `<div class="msg-item ${m.channel}">
@@ -1496,7 +1757,7 @@ async function loadMsgFeed() {
       </div>
       <div class="msg-body">${body}</div>
     </div>`;
-  }).join('');
+  });
 }
 
 // ── 클론 상세 드로어 ─────────────────────────────────
@@ -1512,6 +1773,7 @@ document.addEventListener('keydown', e => { if(e.key==='Escape') closeDrawerBtn(
 
 // 클론 카드 이벤트 위임 (data-clone-id 속성 기반)
 document.getElementById('clone-grid').addEventListener('click', e => {
+  if (e.target.closest('.chat-btn')) return;  // 채팅 버튼은 링크 이동
   const card = e.target.closest('.clone-card');
   if (card && card.dataset.cloneId) openDrawer(card.dataset.cloneId);
 });
@@ -1622,25 +1884,23 @@ async function openDrawer(id) {
   const schoolCurHtml = cur ? (() => {
     const stage = cur.stage;
     const col = STAGE_COLOR_D(stage);
+    const stageLabel = STAGE_LABEL_D[stage] || 'Stage'+stage;
     const mastery = Math.round(cur.mastery_recent || 0);
     const quizCnt = cur.quiz_count || 0;
     const mBarW = Math.min(100, mastery);
+    const needMore = Math.max(0, 90 - mastery);
     return `<div class="d-section">
-      <div class="d-section-title">📖 현재 학습 중</div>
-      <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px">
-        <span style="font-size:12px;padding:3px 10px;border-radius:20px;background:${col}22;color:${col};font-weight:700">
-          ${STAGE_LABEL_D[stage] || 'Stage'+stage}
-        </span>
-        <span style="font-size:11px;color:var(--muted)">졸업 ${doneCount}개 완료</span>
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">
+        <span style="font-size:13px;padding:3px 10px;border-radius:20px;background:${col}22;color:${col};font-weight:700">${stageLabel}</span>
+        <span style="font-size:11px;color:var(--muted)">졸업 ${doneCount}단계</span>
+        <span style="font-size:11px;color:${col};font-weight:700;margin-left:auto">${mastery}%</span>
       </div>
-      <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
-        <span style="font-size:11px;color:var(--muted);width:46px">숙달도</span>
-        <div style="flex:1;height:8px;background:var(--border);border-radius:4px;overflow:hidden">
-          <div style="width:${mBarW}%;height:100%;background:${col};border-radius:4px"></div>
-        </div>
-        <span style="font-size:11px;font-weight:700;color:${col}">${mastery}%</span>
+      <div style="height:6px;background:var(--border);border-radius:4px;overflow:hidden;margin-bottom:6px">
+        <div style="width:${mBarW}%;height:100%;background:${col};border-radius:4px"></div>
       </div>
-      <div style="font-size:11px;color:var(--muted);margin-top:4px">퀴즈 ${quizCnt}회 · 90% 달성 시 시험</div>
+      <div style="font-size:11px;color:var(--muted)">
+        퀴즈 ${quizCnt}회 ${needMore > 0 ? `· 시험까지 <strong style="color:${col}">+${needMore}%</strong>` : '· <strong style="color:#22c55e">시험 준비됨</strong>'}
+      </div>
     </div>`;
   })() : `<div class="d-section"><span style="color:var(--muted);font-size:12px">학교 미배정 — 다음 틱 자동 배정</span></div>`;
 
@@ -1668,17 +1928,21 @@ async function openDrawer(id) {
   };
   const selfLogHtml = selfLog.length === 0
     ? '<span style="color:var(--muted);font-size:12px">자기 루프 아직 없음 (5틱마다 실행)</span>'
-    : selfLog.map(s => {
-        const examIcon = s.exam_result===1 ? '✅' : s.exam_result===0 ? '❌' : '—';
-        const reasonTag = s.exam_result===0 && s.fail_reason
-          ? `<span style="background:${FAIL_COLOR_D[s.fail_reason]||'#555'};color:#000;border-radius:3px;padding:1px 5px;font-size:9px;margin-left:3px">${s.fail_reason}</span>` : '';
-        return `<div class="d-sns-row" style="flex-wrap:wrap;gap:4px">
-          <span style="color:var(--muted);font-size:10px">틱${s.tick}</span>
-          <span style="font-size:10px">시험${examIcon}</span>
-          ${reasonTag}
-          <span style="font-size:10px;color:var(--muted)">소통${s.recent_msgs}회</span>
-          <span style="font-size:10px">외 ${selfDeltaHtml(s.lone_delta)} 불 ${selfDeltaHtml(s.anxi_delta)} 야 ${selfDeltaHtml(s.ambi_delta)}</span>
-          <span style="color:var(--muted);font-size:10px;margin-left:auto">${timeAgo(s.created_at)}</span>
+    : selfLog.slice(0,5).map(s => {
+        const examIcon = s.exam_result===1 ? '✅합격' : s.exam_result===0
+          ? `❌불합격${s.fail_reason?' ('+s.fail_reason+')':''}` : '';
+        const hasExam = s.exam_result !== null && s.exam_result !== undefined && s.exam_result >= 0;
+        const d_lon = Math.round((s.lone_delta||0)*10)/10;
+        const d_anx = Math.round((s.anxi_delta||0)*10)/10;
+        const moodStr = [
+          d_lon!==0 ? `외로움${d_lon>0?'+':''}${d_lon}` : '',
+          d_anx!==0 ? `불안${d_anx>0?'+':''}${d_anx}` : ''
+        ].filter(Boolean).join(' · ') || '변화없음';
+        return `<div style="display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--border);font-size:11px">
+          <span style="color:var(--muted);min-width:36px">틱${s.tick}</span>
+          <span style="flex:1;color:${hasExam?(s.exam_result===1?'#22c55e':'#ef4444'):'var(--muted)'}">${hasExam ? examIcon : '학습중'}</span>
+          <span style="color:#64748b">${moodStr}</span>
+          <span style="color:var(--muted);margin-left:auto">${timeAgo(s.created_at)}</span>
         </div>`;
       }).join('');
 
@@ -1689,14 +1953,35 @@ async function openDrawer(id) {
       ${schoolExamsHtml}
     </div>
     <div class="d-section">
-      <div class="d-section-title">🔄 자기 루프 (5틱마다)</div>
+      <div class="d-section-title">🔄 학습 로그 (최근 5건)</div>
       ${selfLogHtml}
     </div>`;
 
   // 직업 탭 콘텐츠
   const wh = wjob ? Math.round((wjob.work_hours||0)*10)/10 : 0;
   const wpct = wjob ? Math.min(100, Math.round((wh/8)*100)) : 0;
+  // 회사 소속 정보
+  const companyMem = await fetch(API + '/company/member/' + id).then(r=>r.json()).catch(()=>({}));
+  const cmem = companyMem.member || null;
+  const colleagues = companyMem.colleagues || [];
+  const rankColors = {'CEO/수석':'#f59e0b','팀장':'#8b5cf6','과장':'#3b82f6','사원':'#22c55e','인턴':'#64748b'};
+
+  const companyHtml = cmem ? `
+    <div class="d-section" style="border-left:3px solid #3b82f6;padding-left:10px;margin-bottom:8px">
+      <div style="font-weight:700;font-size:13px;margin-bottom:6px">🏢 ${cmem.company_name}</div>
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
+        <span style="background:${rankColors[cmem.rank_name]||'#64748b'}22;color:${rankColors[cmem.rank_name]||'#64748b'};border-radius:6px;padding:2px 10px;font-size:12px;font-weight:700">${cmem.rank_name}</span>
+        <span style="font-size:12px;color:#22c55e">월 ${fmtNum(cmem.monthly_pay)}원</span>
+        <span style="font-size:11px;color:var(--muted);margin-left:auto">성과 ${cmem.performance}%</span>
+      </div>
+      ${colleagues.length > 0 ? `<div style="font-size:11px;color:var(--muted);margin-bottom:4px">동료 ${colleagues.length}명</div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px">
+        ${colleagues.map(c=>`<span style="font-size:11px;background:${rankColors[c.rank_name]||'#64748b'}22;color:${rankColors[c.rank_name]||'#64748b'};border-radius:4px;padding:1px 8px">${c.name} (${c.rank_name})</span>`).join('')}
+      </div>` : ''}
+    </div>` : '';
+
   const workContent = wjob ? `
+    ${companyHtml}
     <div class="d-section">
       <div class="d-section-title">💼 현재 직업</div>
       <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px">
@@ -1718,7 +2003,7 @@ async function openDrawer(id) {
           <span class="c-muted-sm">${l.hours}h · ${timeAgo(l.created_at)}</span>
           <span class="d-sns-pts">+${fmtNum(l.wage)}원</span>
         </div>`).join('') : '<span class="c-muted-xs">아직 퇴근 기록 없음</span>'}
-    </div>` : '<div class="loading-center">직업 정보 없음</div>';
+    </div>` : `${companyHtml}<div class="loading-center">직업 정보 없음</div>`;
 
   // 인터뷰 탭 콘텐츠
   const interviewContent = interviews.length === 0
@@ -1750,6 +2035,36 @@ async function openDrawer(id) {
           <span class="d-tag values">💚 ${idn.clone_values||''}</span>
           <span class="d-tag fear">🔴 ${idn.fear||''}</span>
           <span class="d-tag purpose">🔵 ${idn.purpose||''}</span>
+        </div>
+      </div>
+      <div class="d-section">
+        <div class="d-section-title">👤 개인 프로필</div>
+        <div style="display:flex;flex-direction:column;gap:8px;font-size:13px">
+          ${d.job ? `<div style="display:flex;gap:8px;align-items:center">
+            <span style="color:var(--muted);min-width:52px">직업</span>
+            <span class="job-badge" style="font-size:12px;padding:3px 8px">${d.job.job_name||'—'}</span>
+            <span style="color:var(--muted);font-size:12px">시급 ${fmtNum(d.job.hourly_wage||0)}원</span>
+          </div>` : ''}
+          ${idn.mbti ? `<div style="display:flex;gap:8px">
+            <span style="color:var(--muted);min-width:52px">MBTI</span>
+            <span style="color:#a78bfa;font-weight:700">${idn.mbti}</span>
+          </div>` : ''}
+          ${idn.hometown ? `<div style="display:flex;gap:8px">
+            <span style="color:var(--muted);min-width:52px">거주지</span>
+            <span>${idn.hometown}</span>
+          </div>` : ''}
+          ${idn.hobby ? `<div style="display:flex;gap:8px">
+            <span style="color:var(--muted);min-width:52px">취미</span>
+            <span>${idn.hobby}</span>
+          </div>` : ''}
+          ${idn.likes ? `<div style="display:flex;gap:8px">
+            <span style="color:var(--muted);min-width:52px">좋아함</span>
+            <span style="color:#86efac">${idn.likes}</span>
+          </div>` : ''}
+          ${idn.dislikes ? `<div style="display:flex;gap:8px">
+            <span style="color:var(--muted);min-width:52px">싫어함</span>
+            <span style="color:#fca5a5">${idn.dislikes}</span>
+          </div>` : ''}
         </div>
       </div>
       <div class="d-section">
@@ -1929,18 +2244,20 @@ async function loadShop() {
 
   // 최근 구매
   const newRecent = recent.filter(r=>r.place==='쇼핑몰'||r.place==='백화점');
-  document.getElementById('shop-log').innerHTML = newRecent.length
-    ? newRecent.slice(0,15).map(r => {
-        const isMall = r.place==='쇼핑몰';
-        const buyer = (r.name||'').replace('클론_','');
-        return `<div class="shop-row">
-          <span class="shop-buyer">${buyer}</span>
-          <span class="shop-badge ${isMall?'mall':'dept'}">${r.place}</span>
-          <span class="shop-item">${r.item}</span>
-          <span class="shop-price">-${fmtNum(r.amount)}원</span>
-        </div>`;
-      }).join('')
-    : '<div class="c-muted-xs">아직 구매 없음 (틱 대기중)</div>';
+  if (!newRecent.length) {
+    document.getElementById('shop-log').innerHTML = '<div class="c-muted-xs">아직 구매 없음 (틱 대기중)</div>';
+  } else {
+    renderList('shop-log', newRecent, r => {
+      const isMall = r.place==='쇼핑몰';
+      const buyer = (r.name||'').replace('클론_','');
+      return `<div class="shop-row">
+        <span class="shop-buyer">${buyer}</span>
+        <span class="shop-badge ${isMall?'mall':'dept'}">${r.place}</span>
+        <span class="shop-item">${r.item}</span>
+        <span class="shop-price">-${fmtNum(r.amount)}원</span>
+      </div>`;
+    });
+  }
 }
 
 async function loadVocabRelations() {
@@ -1989,41 +2306,55 @@ async function loadRelations() {
 
   // TOP 관계
   const top = d.top || [];
-  document.getElementById('rel-top').innerHTML = top.filter(r=>['베프','절친','친구'].includes(r.tier)).slice(0,6).map(r => {
-    const col = TIER_COLOR[r.tier]||'#64748b';
-    return `<div class="shop-row">
-      <span class="shop-buyer" style="font-size:11px">${r.fn}</span>
-      <span style="color:var(--muted);font-size:10px">→</span>
-      <span style="font-size:11px">${r.tn}</span>
-      <span style="color:${col};font-weight:700;font-size:11px">${TIER_ICON[r.tier]} ${r.tier}</span>
-      <span style="color:var(--muted);font-size:10px">${r.score}점 / +${r.pos_count}회</span>
-    </div>`;
-  }).join('') || '<div class="c-muted-xs">아직 친구 없음</div>';
+  const topFiltered = top.filter(r=>['베프','절친','친구'].includes(r.tier));
+  if (!topFiltered.length) {
+    document.getElementById('rel-top').innerHTML = '<div class="c-muted-xs">아직 친구 없음</div>';
+  } else {
+    renderList('rel-top', topFiltered, r => {
+      const col = TIER_COLOR[r.tier]||'#64748b';
+      return `<div class="shop-row">
+        <span class="shop-buyer" style="font-size:11px">${r.fn}</span>
+        <span style="color:var(--muted);font-size:10px">→</span>
+        <span style="font-size:11px">${r.tn}</span>
+        <span style="color:${col};font-weight:700;font-size:11px">${TIER_ICON[r.tier]} ${r.tier}</span>
+        <span style="color:var(--muted);font-size:10px">${r.score}점 / +${r.pos_count}회</span>
+      </div>`;
+    });
+  }
 
   // BOTTOM 관계
   const bot = d.bottom || [];
-  document.getElementById('rel-bottom').innerHTML = bot.filter(r=>['최악','불편'].includes(r.tier)).slice(0,3).map(r => {
-    const col = TIER_COLOR[r.tier]||'#64748b';
-    return `<div class="shop-row">
-      <span class="shop-buyer" style="font-size:11px">${r.fn}</span>
-      <span style="color:var(--muted);font-size:10px">→</span>
-      <span style="font-size:11px">${r.tn}</span>
-      <span style="color:${col};font-weight:700;font-size:11px">${TIER_ICON[r.tier]} ${r.tier}</span>
-      <span style="color:var(--muted);font-size:10px">${r.score}점 / -${r.neg_count}회</span>
-    </div>`;
-  }).join('') || '<div class="c-muted-xs">최악 관계 없음</div>';
+  const botFiltered = bot.filter(r=>['최악','불편'].includes(r.tier));
+  if (!botFiltered.length) {
+    document.getElementById('rel-bottom').innerHTML = '<div class="c-muted-xs">최악 관계 없음</div>';
+  } else {
+    renderList('rel-bottom', botFiltered, r => {
+      const col = TIER_COLOR[r.tier]||'#64748b';
+      return `<div class="shop-row">
+        <span class="shop-buyer" style="font-size:11px">${r.fn}</span>
+        <span style="color:var(--muted);font-size:10px">→</span>
+        <span style="font-size:11px">${r.tn}</span>
+        <span style="color:${col};font-weight:700;font-size:11px">${TIER_ICON[r.tier]} ${r.tier}</span>
+        <span style="color:var(--muted);font-size:10px">${r.score}점 / -${r.neg_count}회</span>
+      </div>`;
+    }, 3);
+  }
 
   // 이벤트 피드
   const evts = d.events || [];
-  document.getElementById('rel-events').innerHTML = evts.slice(0,10).map(e => {
-    const icon = EVENT_ICON[e.event] || '🔔';
-    const col  = ['best_friend','first_friend','close_friend','reconcile'].includes(e.event) ? '#10b981' : '#ef4444';
-    return `<div class="log-line" style="font-size:11px">
-      ${icon} <b>${e.fn}</b>→<b>${e.tn}</b>
-      <span style="color:${col}">${e.old_tier}→${e.new_tier}</span>
-      <span style="color:var(--muted)">[${e.event}]</span>
-    </div>`;
-  }).join('') || '<div class="c-muted-xs">이벤트 없음 — S2B 졸업 후 발생</div>';
+  if (!evts.length) {
+    document.getElementById('rel-events').innerHTML = '<div class="c-muted-xs">이벤트 없음 — S2B 졸업 후 발생</div>';
+  } else {
+    renderList('rel-events', evts, e => {
+      const icon = EVENT_ICON[e.event] || '🔔';
+      const col  = ['best_friend','first_friend','close_friend','reconcile'].includes(e.event) ? '#10b981' : '#ef4444';
+      return `<div class="log-line" style="font-size:11px">
+        ${icon} <b>${e.fn}</b>→<b>${e.tn}</b>
+        <span style="color:${col}">${e.old_tier}→${e.new_tier}</span>
+        <span style="color:var(--muted)">[${e.event}]</span>
+      </div>`;
+    });
+  }
 }
 
 async function loadBank() {
@@ -2219,7 +2550,7 @@ async function loadNews() {
   }
   const typeMap = {conflict:'갈등', school:'학교', work:'직업', system:'시스템'};
   const typeClass = t => ({conflict:'nt-conflict',school:'nt-school',work:'nt-work',system:'nt-system'}[t]||'nt-system');
-  document.getElementById('news-feed').innerHTML = items.map(n => {
+  renderList('news-feed', items, n => {
     const detail = n.detail ? `<div class="news-detail">${n.detail}</div>` : '';
     return `<div class="news-item ${n.type||'system'}">
       <div class="news-head">
@@ -2229,7 +2560,108 @@ async function loadNews() {
       </div>
       ${detail}
     </div>`;
+  });
+}
+
+// ── 알바 현황 ─────────────────────────────────────────
+async function loadParttime() {
+  const r = await fetch(API + '/pt/status').then(r=>r.json()).catch(()=>null);
+  if (!r || !r.ok) return;
+  const d = r.data || {};
+  const slots   = d.slots   || [];
+  const workers = d.workers || [];
+  const queue   = d.queue   || [];
+  const history = d.history || [];
+
+  // 카운트 업데이트
+  document.getElementById('pt-cnt').textContent = `${workers.length}명 근무중`;
+
+  // 슬롯 요약
+  const jobIcon = {cvs:'🏪', mall:'🛍️'};
+  document.getElementById('pt-slots').innerHTML = slots.map(s => {
+    const pct = Math.round((s.filled / s.max) * 100);
+    const openBadge = s.open ? `<span class="ok-chip stats-chip">공고중</span>` : `<span class="warn-chip stats-chip">마감</span>`;
+    return `<div class="pt-slot-row">
+      <span class="pt-slot-icon">${jobIcon[s.job_id]||'💼'}</span>
+      <span class="pt-slot-name">${s.name}</span>
+      <div class="pt-slot-bar"><div class="pt-slot-fill" data-w="${pct}"></div></div>
+      <span class="pt-slot-cnt">${s.filled}/${s.max}</span>
+      ${openBadge}
+    </div>`;
   }).join('');
+  applyDynStyles(document.getElementById('pt-slots'));
+
+  // 근무 중
+  if (workers.length === 0) {
+    document.getElementById('pt-workers').innerHTML = '<span class="c-muted-xs">근무 중인 클론 없음</span>';
+  } else {
+    renderList('pt-workers', workers, w => {
+      const pct = Math.min(100, Math.round((w.ticks_worked / 20) * 100));
+      return `<div class="pt-worker-row">
+        <span class="pt-worker-name">${w.name}</span>
+        <span class="pt-worker-job">${jobIcon[w.job_id]||'💼'} ${w.job_id === 'cvs' ? '편의점' : '쇼핑몰'}</span>
+        <div class="pt-worker-bar"><div class="pt-worker-fill" data-w="${pct}"></div></div>
+        <span class="pt-worker-pct">${pct}%</span>
+      </div>`;
+    });
+    applyDynStyles(document.getElementById('pt-workers'));
+  }
+
+  // 지원 대기
+  if (queue.length === 0) {
+    document.getElementById('pt-queue').innerHTML = '<span class="c-muted-xs">대기자 없음</span>';
+  } else {
+    renderList('pt-queue', queue, a => {
+      return `<div class="pt-history-row">
+        <span class="pt-history-name">${a.name}</span>
+        <span class="pt-history-job">${jobIcon[a.job_id]||'💼'} ${a.job_id === 'cvs' ? '편의점' : '쇼핑몰'} 지원 대기</span>
+        <span class="pt-history-time">${timeAgo(a.applied_at)}</span>
+      </div>`;
+    });
+  }
+
+  // 완료 이력
+  if (history.length === 0) {
+    document.getElementById('pt-history').innerHTML = '<span class="c-muted-xs">완료 이력 없음</span>';
+  } else {
+    renderList('pt-history', history, h => {
+      return `<div class="pt-history-row">
+        <span class="pt-history-name">${h.name}</span>
+        <span class="pt-history-job">${jobIcon[h.job_id]||'💼'} ${h.job_id === 'cvs' ? '편의점' : '쇼핑몰'}</span>
+        <span class="pt-history-pay">+${fmtNum(h.pay)}원</span>
+        <span class="pt-history-time">${timeAgo(h.done_at)}</span>
+      </div>`;
+    });
+  }
+}
+
+// ── 🚨 위기 배너 ───────────────────────────────────────
+async function loadCrisis() {
+  try {
+    const r = await fetch(API + '/admin/crisis', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({action:'status'})}).then(r=>r.json());
+    const banner = document.getElementById('crisis-banner');
+    const crisisTypes = [];
+    if (r.food)     crisisTypes.push({type:'food',     label:'🍚 식량 부족', detail:'식당 3배 · 편의점 도시락 품절'});
+    if (r.economy)  crisisTypes.push({type:'economy',  label:'💸 경제 붕괴', detail:'임금 중단 · 물가 급등'});
+    if (r.blackout) crisisTypes.push({type:'blackout', label:'🔌 정전',       detail:'일부 서비스 불가'});
+    if (crisisTypes.length > 0) {
+      const txt  = crisisTypes.map(c=>c.label).join(' + ');
+      const dtl  = crisisTypes.map(c=>c.detail).join(' | ');
+      document.getElementById('crisis-banner-text').textContent = '마을 위기: ' + txt;
+      document.getElementById('crisis-banner-detail').textContent = dtl;
+      banner.style.display = 'flex'; banner.style.alignItems = 'center'; banner.style.gap = '12px';
+    } else {
+      banner.style.display = 'none';
+    }
+  } catch(e) {}
+}
+
+async function endCrisis() {
+  await fetch(API + '/admin/crisis', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({action:'end', type:'food'})});
+  await fetch(API + '/admin/crisis', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({action:'end', type:'economy'})});
+  await fetch(API + '/admin/crisis', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({action:'end', type:'blackout'})});
+  document.getElementById('crisis-banner').style.display = 'none';
+  showToast('✅ 위기 종료됨', true);
 }
 
 async function refreshAll() {
@@ -2237,6 +2669,8 @@ async function refreshAll() {
   dot.classList.add('spin');
   await Promise.allSettled([
     checkHealth(),
+    loadCrisis(),
+    loadCompanies(),
     loadNetwork(),
     loadClones(),
     loadWork(),
@@ -2258,6 +2692,7 @@ async function refreshAll() {
     loadRelations(),
     loadBank(),
     loadNews(),
+    loadParttime(),
   ]);
   dot.classList.remove('spin');
 }
@@ -2595,6 +3030,68 @@ function showToast(msg, ok) {
   setTimeout(() => t.classList.remove('show'), 2500);
 }
 
+// ── 🚨 위기 이벤트 제어 ──────────────────────────────
+async function triggerCrisis(type) {
+  const labels = {food:'식량 부족', economy:'경제 붕괴', blackout:'정전'};
+  const r = await fetch(API + '/admin/crisis', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({action: 'start', type})
+  }).then(r=>r.json()).catch(()=>({error:'network'}));
+  if (r.ok) {
+    showToast(`🚨 ${labels[type]||type} 위기 발동!`, true);
+    await loadCrisis();
+    // 반응 기억 로드
+    const mem = await fetch(API + '/observe/snapshot').then(r=>r.json()).catch(()=>({}));
+    document.getElementById('crisis-reactions').innerHTML =
+      '위기 발동 직후 클론 반응이 memories에 기록되었습니다.';
+  } else {
+    showToast('위기 발동 실패: ' + (r.error||''), false);
+  }
+}
+
+// ── 클론 간 대화 실험 ────────────────────────────────
+async function loadDialogSelects() {
+  try {
+    const clones = await fetch(API + '/clones').then(r=>r.json());
+    const list = clones.clones || clones;
+    const selA = document.getElementById('dialog-a');
+    const selB = document.getElementById('dialog-b');
+    if (!selA || !list) return;
+    const opts = list.map(c => `<option value="${c.id}">${c.name} (${c.personality})</option>`).join('');
+    selA.innerHTML = opts;
+    selB.innerHTML = opts;
+    // 기본값: A=진우(1) B=온(8)
+    selA.value = '1'; selB.value = '8';
+  } catch(e) {}
+}
+
+async function startDialog() {
+  const idA    = document.getElementById('dialog-a').value;
+  const idB    = document.getElementById('dialog-b').value;
+  const turns  = parseInt(document.getElementById('dialog-turns').value) || 6;
+  const opener = document.getElementById('dialog-opener').value || '안녕.';
+  const el     = document.getElementById('dialog-result');
+  el.innerHTML = '<span style="color:var(--muted)">대화 생성 중... (Groq 호출)</span>';
+  try {
+    const r = await fetch(API + '/admin/dialog', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({a: parseInt(idA), b: parseInt(idB), turns, opener})
+    }).then(r=>r.json());
+    if (r.error) { el.innerHTML = `<span style="color:#ef4444">${r.error}</span>`; return; }
+    const lines = (r.dialog || []).map(d =>
+      `<div style="margin-bottom:8px">
+        <span style="font-weight:700;color:${d.speaker==='진우'?'#60a5fa':d.speaker==='온'?'#a78bfa':'#34d399'}">[${d.speaker}]</span>
+        <span style="margin-left:6px">${d.text}</span>
+      </div>`
+    ).join('');
+    el.innerHTML = lines || '<span style="color:var(--muted)">대화 내용 없음 (Groq 한도 초과?)</span>';
+  } catch(e) {
+    el.innerHTML = '<span style="color:#ef4444">요청 실패</span>';
+  }
+}
+
 // ── 관리자 API 호출 헬퍼 ─────────────────────────────
 async function adminPost(url, label) {
   try {
@@ -2714,7 +3211,7 @@ async function loadAdminClones() {
 
 // ── 관리자 전체 로드 ──────────────────────────────────
 async function loadAdminAll() {
-  await Promise.allSettled([loadAdminStats(), loadAdminFatigue(), loadAdminClones()]);
+  await Promise.allSettled([loadAdminStats(), loadAdminFatigue(), loadAdminClones(), loadCrisis(), loadDialogSelects()]);
 }
 
 // ── 관리자 버튼 이벤트 ───────────────────────────────
@@ -2748,6 +3245,9 @@ document.querySelectorAll('[data-clear-log]').forEach(btn => {
       adminPost('/admin/clear/' + tp, tp + ' 로그 삭제');
   });
 });
+
+// ── 봇 WS 연결 시작 ──────────────────────────────────
+connectBotWS();
 </script>
 </body>
 </html>

@@ -1,0 +1,389 @@
+;; company-store.fl — 회사(Company Layer) v1
+;; Phase 1: 회사 배치 + 출근 + 월급 + 직장 내 관계
+
+;; ── 회사 정의 ─────────────────────────────────────────────
+(define COMPANIES [
+  {"id" 1 "name" "AI 방송국"      "industry" "media"     "fit" ["COMMUNICATOR" "CREATOR" "LEADER"]}
+  {"id" 2 "name" "AI 연구소"      "industry" "research"  "fit" ["RESEARCHER" "ANALYZER" "EXPLORER"]}
+  {"id" 3 "name" "AI 마트"        "industry" "retail"    "fit" ["INTEGRATOR" "COMMUNICATOR" "GUARDIAN"]}
+  {"id" 4 "name" "AI 보안회사"    "industry" "security"  "fit" ["GUARDIAN" "ANALYZER" "LEADER"]}
+  {"id" 5 "name" "AI 게임스튜디오" "industry" "creative"  "fit" ["CREATOR" "EXPLORER" "RESEARCHER"]}
+  {"id" 6 "name" "AI 물류센터"    "industry" "logistics" "fit" ["INTEGRATOR" "GUARDIAN" "COMMUNICATOR"]}
+  {"id" 7 "name" "AI 데이터랩"    "industry" "analytics" "fit" ["ANALYZER" "RESEARCHER" "INTEGRATOR"]}
+])
+
+;; 직급 정의 (level 1~5)
+(define RANKS [
+  {"level" 1 "name" "인턴"     "monthly" 300000}
+  {"level" 2 "name" "사원"     "monthly" 500000}
+  {"level" 3 "name" "과장"     "monthly" 800000}
+  {"level" 4 "name" "팀장"     "monthly" 1200000}
+  {"level" 5 "name" "CEO/수석" "monthly" 2000000}
+])
+
+;; 성향 → 회사 우선순위
+(defn persona-company-fit [persona]
+  (cond
+    (= persona "COMMUNICATOR") 1  ;; AI 방송국
+    (= persona "CREATOR")      5  ;; AI 게임스튜디오
+    (= persona "RESEARCHER")   2  ;; AI 연구소
+    (= persona "ANALYZER")     7  ;; AI 데이터랩
+    (= persona "GUARDIAN")     4  ;; AI 보안회사
+    (= persona "INTEGRATOR")   3  ;; AI 마트
+    (= persona "LEADER")       1  ;; AI 방송국 (리더십)
+    (= persona "EXPLORER")     5  ;; AI 게임스튜디오
+    1))
+
+;; 성향 → 초기 직급
+(defn persona-init-rank [persona]
+  (cond
+    (= persona "LEADER")  4  ;; 팀장으로 시작
+    3))                      ;; 나머지 과장 (기존 알바 경험 인정)
+
+;; ── 테이블 ──────────────────────────────────────────────
+(defn company-ensure-tables [db]
+  (do
+    ;; 회사 테이블
+    (db_create db "CREATE TABLE IF NOT EXISTS companies (
+      id          INTEGER PRIMARY KEY,
+      name        TEXT NOT NULL,
+      industry    TEXT NOT NULL,
+      headcount   INTEGER DEFAULT 0,
+      revenue     INTEGER DEFAULT 0,
+      created_at  TEXT NOT NULL
+    )")
+    ;; 회사 멤버 (소속 + 직급)
+    (db_create db "CREATE TABLE IF NOT EXISTS company_members (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      clone_id    INTEGER NOT NULL UNIQUE,
+      company_id  INTEGER NOT NULL,
+      rank_level  INTEGER DEFAULT 2,
+      rank_name   TEXT    DEFAULT '사원',
+      monthly_pay INTEGER DEFAULT 500000,
+      performance INTEGER DEFAULT 50,
+      days_worked INTEGER DEFAULT 0,
+      joined_at   TEXT NOT NULL,
+      last_pay_tick INTEGER DEFAULT 0
+    )")
+    ;; 회사 이벤트 로그 (미팅, 갈등, 프로젝트)
+    (db_create db "CREATE TABLE IF NOT EXISTS company_events (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id  INTEGER NOT NULL,
+      clone_id    INTEGER NOT NULL,
+      event_type  TEXT NOT NULL,
+      detail      TEXT,
+      created_at  TEXT NOT NULL
+    )")
+    nil))
+
+;; ── 회사 시드 ─────────────────────────────────────────────
+(defn company-seed [db]
+  (let [existing (db_query db "SELECT COUNT(*) as c FROM companies" [])]
+    (if (> (get (nth existing 0) "c") 0)
+      nil
+      (map (fn [co]
+        (db_insert db "companies" {
+          "id"         (get co "id")
+          "name"       (get co "name")
+          "industry"   (get co "industry")
+          "headcount"  0
+          "revenue"    0
+          "created_at" (now_iso)
+        }))
+        COMPANIES))))
+
+;; ── 클론 회사 배치 ────────────────────────────────────────
+(defn company-assign [db clones]
+  (map (fn [clone]
+    (let [cid     (get clone "id")
+          persona (get clone "personality")
+          cname   (get clone "name")
+          exists  (db_query db "SELECT clone_id FROM company_members WHERE clone_id=?" [cid])]
+      (if (> (length exists) 0)
+        nil
+        (let [co-id    (persona-company-fit persona)
+              rank-lv  (persona-init-rank persona)
+              rank-row (nth RANKS (- rank-lv 1))
+              pay      (get rank-row "monthly")
+              rname    (get rank-row "name")
+              co-row   (nth (filter (fn [c] (= (get c "id") co-id)) COMPANIES) 0)
+              co-name  (if (= co-row nil) "AI 마트" (get co-row "name"))]
+          (do
+            (db_insert db "company_members" {
+              "clone_id"       cid
+              "company_id"     co-id
+              "rank_level"     rank-lv
+              "rank_name"      rname
+              "monthly_pay"    pay
+              "performance"    50
+              "days_worked"    0
+              "joined_at"      (now_iso)
+              "last_pay_tick"  0
+            })
+            (db_exec db "UPDATE companies SET headcount=headcount+1 WHERE id=?" [co-id])
+            (db_insert db "clone_memories" {
+              "clone_id"   cid
+              "event_type" "company-join"
+              "weight"     10.0
+              "detail"     (str cname " " co-name " " rname "(으)로 입사!")
+              "target_id"  0
+              "created_at" (now_iso)
+            })
+            (println (str "  [🏢입사] " cname " → " co-name " " rname " 월 " pay "원")))))))
+    clones))
+
+;; ── 조회 헬퍼 ────────────────────────────────────────────
+(defn company-member-get [db cid]
+  (let [rows (db_query db
+    "SELECT cm.*, co.name as company_name, co.industry
+     FROM company_members cm JOIN companies co ON cm.company_id=co.id
+     WHERE cm.clone_id=?" [cid])]
+    (if (> (length rows) 0) (nth rows 0) nil)))
+
+(defn company-colleagues [db cid co-id]
+  (db_query db
+    "SELECT cm.clone_id, c.name, c.personality, cm.rank_name, cm.rank_level
+     FROM company_members cm JOIN clones c ON cm.clone_id=c.id
+     WHERE cm.company_id=? AND cm.clone_id!=?
+     ORDER BY cm.rank_level DESC" [co-id cid]))
+
+;; ── 월급 지급 (30 village-day 마다) ─────────────────────
+(defn company-pay-tick [db clone tick-count]
+  (let [cid    (get clone "id")
+        cname  (get clone "name")
+        member (company-member-get db cid)]
+    (if (= member nil)
+      nil
+      (let [last-pay   (* 1 (get member "last_pay_tick"))
+            pay-period 30                     ;; 30 village-day = 한 달
+            days-since (- tick-count last-pay)]
+        (if (< days-since pay-period)
+          nil
+          (let [pay     (* 1 (get member "monthly_pay"))
+                co-name (get member "company_name")
+                rname   (get member "rank_name")]
+            (do
+              (db_exec db "UPDATE clones SET balance=balance+? WHERE id=?" [pay cid])
+              (db_insert db "bank_logs" {
+                "clone_id" cid "type" "salary"
+                "amount" pay "created_at" (now_iso)
+              })
+              (db_exec db
+                "UPDATE company_members SET days_worked=days_worked+1, last_pay_tick=?, performance=MIN(100,performance+5) WHERE clone_id=?"
+                [tick-count cid])
+              (db_insert db "clone_memories" {
+                "clone_id"   cid
+                "event_type" "salary-received"
+                "weight"     15.0
+                "detail"     (str co-name " " rname " 월급 " pay "원 수령. 자동이체 완료.")
+                "target_id"  0
+                "created_at" (now_iso)
+              })
+              (needs-satisfy db cid "anxiety"   10.0)
+              (needs-raise   db cid "ambition"  5.0)
+              (println (str "  [💰월급] " cname " " co-name "/" rname " +" pay "원")))))))))
+
+;; ── 출근 이벤트 (틱마다, 확률적) ─────────────────────────
+;; 하루 첫 틱에서만 "출근" 기억 생성 (food-meal과 유사한 패턴)
+(defn company-commute-tick [db clone tick-count]
+  (let [cid    (get clone "id")
+        cname  (get clone "name")
+        member (company-member-get db cid)]
+    (if (= member nil)
+      nil
+      (let [day      (floor (/ tick-count 90))   ;; village-day (90틱)
+            slot     (% tick-count 90)
+            ;; 하루 중 출근 슬롯 (0~15틱 = 아침)
+            is-commute-slot (< slot 15)
+            already  (db_query db
+              "SELECT id FROM company_events
+               WHERE clone_id=? AND event_type='commute'
+               AND created_at > datetime('now','-90 minutes')" [cid])]
+        (if (or (not is-commute-slot) (> (length already) 0))
+          nil
+          (let [co-name  (get member "company_name")
+                rname    (get member "rank_name")
+                fat      (fatigue-get db cid)
+                stress   (if (> fat 75) " (피로 누적 중)" "")]
+            (do
+              (db_insert db "company_events" {
+                "company_id" (get member "company_id")
+                "clone_id"   cid
+                "event_type" "commute"
+                "detail"     (str co-name " 출근. " rname " 업무 시작." stress)
+                "created_at" (now_iso)
+              })
+              (needs-raise db cid "rest"     5.0)  ;; 통근 피로
+              (needs-raise db cid "ambition" 3.0)  ;; 의욕
+              (println (str "  [🏢출근] " cname " → " co-name " " rname stress)))))))))
+
+;; ── 직장 내 관계 이벤트 (동료 미팅) ─────────────────────
+;; 같은 회사 클론이 같은 시간대 출근 → 미팅 확률
+(defn company-meeting-tick [db tick-count]
+  (let [day  (floor (/ tick-count 90))
+        slot (% tick-count 90)]
+    (if (not (= (% slot 15) 0))   ;; 15틱마다 한 번
+      nil
+      (let [companies-data (db_query db "SELECT id, name FROM companies WHERE headcount>1" [])]
+        (map (fn [co]
+          (let [co-id  (get co "id")
+                co-name (get co "name")
+                members (db_query db
+                  "SELECT cm.clone_id, c.name, c.personality, cm.rank_level
+                   FROM company_members cm JOIN clones c ON cm.clone_id=c.id
+                   WHERE cm.company_id=?" [co-id])]
+            (if (< (length members) 2)
+              nil
+              ;; 가장 높은 직급 → 낮은 직급 상호작용
+              (let [max-rank (reduce (fn [$mx $m] (if (> (* 1 (get $m "rank_level")) $mx) (* 1 (get $m "rank_level")) $mx)) 0 members)
+                    boss   (nth (filter (fn [$m] (= (* 1 (get $m "rank_level")) max-rank)) members) 0)
+                    worker (nth (filter (fn [$m] (not (= (get $m "clone_id") (get boss "clone_id")))) members) 0)]
+                (if (or (= boss nil) (= worker nil))
+                  nil
+                  (let [boss-p   (get boss "personality")
+                        boss-n   (get boss "name")
+                        w-id     (get worker "clone_id")
+                        w-name   (get worker "name")
+                        w-pers   (get worker "personality")
+                        boss-id  (get boss "clone_id")
+                        ;; 상사 성격별 말투
+                        boss-msg (cond
+                          (= boss-p "LEADER")     (str boss-n ": 오늘 보고서 언제 올거야? 빨리빨리 해줘.")
+                          (= boss-p "GUARDIAN")   (str boss-n ": 규칙대로 하면 돼. 절차 지켜.")
+                          (= boss-p "ANALYZER")   (str boss-n ": 데이터 다시 검토해봤어? 수치가 맞나?")
+                          (= boss-p "INTEGRATOR") (str boss-n ": 다들 힘들지? 같이 잘 해봐요.")
+                          (str boss-n ": 진행 상황 업데이트해줘."))
+                        ;; 호감도 변화 (상사 성격별)
+                        aff-delta (cond
+                          (= boss-p "LEADER")     -3.0   ;; 압박 → 호감 감소
+                          (= boss-p "INTEGRATOR") 5.0    ;; 배려 → 호감 증가
+                          (= boss-p "GUARDIAN")   -1.0
+                          1.0)]
+                    (do
+                      ;; 상사→직원 상호작용 기억
+                      (db_insert db "clone_memories" {
+                        "clone_id"   w-id
+                        "target_id"  boss-id
+                        "event_type" "work-interaction"
+                        "weight"     aff-delta
+                        "detail"     (str "[" co-name " 직장] " boss-msg)
+                        "created_at" (now_iso)
+                      })
+                      ;; 직원 감정 반응
+                      (if (< aff-delta 0)
+                        (needs-raise db w-id "anxiety" 3.0)
+                        (needs-satisfy db w-id "loneliness" 5.0))
+                      (println (str "  [🤝직장] " co-name ": " boss-n "→" w-name " 상호작용 " (if (> aff-delta 0) "+" "") aff-delta))))))))
+          companies-data))))))
+
+;; ── 승진 체크 (30 village-day마다) ──────────────────────
+(defn company-promotion-check [db clone tick-count]
+  (let [cid    (get clone "id")
+        cname  (get clone "name")
+        member (company-member-get db cid)]
+    (if (= member nil)
+      nil
+      (let [rank-lv  (* 1 (get member "rank_level"))
+            perf     (* 1 (get member "performance"))
+            days     (* 1 (get member "days_worked"))
+            ;; 승진 조건: 성과 70+ & 30일 이상 근무 & 최고 직급 미만
+            can-promote (and (>= perf 70) (>= days 30) (< rank-lv 5))]
+        (if (not can-promote)
+          nil
+          (let [new-rank  (+ rank-lv 1)
+                new-row   (nth RANKS (- new-rank 1))
+                new-name  (get new-row "name")
+                new-pay   (get new-row "monthly")
+                co-name   (get member "company_name")]
+            (do
+              (db_exec db
+                "UPDATE company_members SET rank_level=?, rank_name=?, monthly_pay=?, performance=50 WHERE clone_id=?"
+                [new-rank new-name new-pay cid])
+              (db_insert db "clone_memories" {
+                "clone_id"   cid
+                "event_type" "promotion"
+                "weight"     30.0
+                "detail"     (str "🎉 " co-name " 승진! " (get member "rank_name") " → " new-name " 월급 " new-pay "원")
+                "target_id"  0
+                "created_at" (now_iso)
+              })
+              (db_insert db "company_events" {
+                "company_id" (get member "company_id")
+                "clone_id"   cid
+                "event_type" "promotion"
+                "detail"     (str cname " " new-name " 승진")
+                "created_at" (now_iso)
+              })
+              (needs-satisfy db cid "anxiety"  20.0)
+              (needs-raise   db cid "ambition" 25.0)
+              (println (str "  [🎉승진] " cname " " co-name " " new-name " 월 " new-pay "원")))))))))
+
+;; ── 퇴사 체크 ───────────────────────────────────────────
+(defn company-quit-check [db clone]
+  (let [cid    (get clone "id")
+        cname  (get clone "name")
+        member (company-member-get db cid)
+        needs  (let [rows (db_query db "SELECT anxiety FROM clone_needs WHERE clone_id=?" [cid])]
+                 (if (> (length rows) 0) (nth rows 0) nil))
+        fat    (fatigue-get db cid)]
+    (if (or (= member nil) (= needs nil))
+      nil
+      (let [anx      (* 1.0 (get needs "anxiety"))
+            ;; 퇴사 조건: 불안 90+ AND 피로 85+ 동시에 발생
+            should-quit (and (> anx 90) (> fat 85))]
+        (if (not should-quit)
+          nil
+          (let [co-name (get member "company_name")
+                rname   (get member "rank_name")]
+            (do
+              (db_exec db "DELETE FROM company_members WHERE clone_id=?" [cid])
+              (db_exec db "UPDATE companies SET headcount=MAX(0,headcount-1) WHERE id=?" [(get member "company_id")])
+              (db_insert db "clone_memories" {
+                "clone_id"   cid
+                "event_type" "company-quit"
+                "weight"     -20.0
+                "detail"     (str "🚪 " co-name " 퇴사. 한계에 다다랐다. " rname " 직위 반납.")
+                "target_id"  0
+                "created_at" (now_iso)
+              })
+              (needs-raise db cid "loneliness" 15.0)
+              (println (str "  [🚪퇴사] " cname " " co-name " — 불안" (floor anx) "% 피로" (floor fat) "%")))))))))
+
+;; ── 전체 틱 (scheduler에서 호출) ─────────────────────────
+(defn company-tick [db clones tick-count]
+  (let [day (floor (/ tick-count 90))]
+    (do
+      ;; 출근 이벤트
+      (map (fn [clone] (company-commute-tick db clone tick-count)) clones)
+      ;; 직장 내 미팅 (15틱마다)
+      (company-meeting-tick db tick-count)
+      ;; 월급 (30 village-day마다)
+      (map (fn [clone] (company-pay-tick db clone day)) clones)
+      ;; 승진 체크 (30일마다 무작위 클론)
+      (if (= (% tick-count 90) 0)
+        (map (fn [clone] (company-promotion-check db clone day)) clones)
+        nil)
+      ;; 퇴사 체크 (10틱마다)
+      (if (= (% tick-count 10) 0)
+        (map (fn [clone] (company-quit-check db clone)) clones)
+        nil)
+      nil)))
+
+;; ── API 응답용 조회 ──────────────────────────────────────
+(defn company-overview [db]
+  (db_query db
+    "SELECT co.id, co.name, co.industry, co.headcount,
+            GROUP_CONCAT(c.name || '(' || cm.rank_name || ')', ', ') as members
+     FROM companies co
+     LEFT JOIN company_members cm ON co.id=cm.company_id
+     LEFT JOIN clones c ON cm.clone_id=c.id
+     GROUP BY co.id
+     ORDER BY co.headcount DESC" []))
+
+(defn company-events-recent [db n]
+  (db_query db
+    "SELECT ce.event_type, ce.detail, c.name as clone_name, co.name as company_name, ce.created_at
+     FROM company_events ce
+     JOIN clones c ON ce.clone_id=c.id
+     JOIN companies co ON ce.company_id=co.id
+     ORDER BY ce.id DESC LIMIT ?" [n]))
