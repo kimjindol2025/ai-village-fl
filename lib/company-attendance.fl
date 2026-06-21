@@ -1,20 +1,22 @@
 ;; company-attendance.fl — 출퇴근 / 근태 / 해고 시스템
 
 ;; ── 출근 의향 판단 ────────────────────────────────────────
+(defn safe-num [v default]
+  (if (or (= v nil) (= v "")) default (* 1.0 v)))
+
 (defn attendance-want-work? [db cid]
   (let [needs (nth (db_query db "SELECT * FROM clone_needs WHERE clone_id=?" [cid]) 0)
-        ambition  (if (= needs nil) 50 (* 1.0 (get needs "ambition")))
-        fatigue   (if (= needs nil) 40 (* 1.0 (get needs "fatigue")))
-        anxiety   (if (= needs nil) 30 (* 1.0 (get needs "anxiety")))
-        ;; 출근 점수: 야망 높고 피로/불안 낮을수록 출근 의향
+        ambition  (safe-num (if (= needs nil) nil (get needs "ambition")) 50.0)
+        fatigue   (safe-num (if (= needs nil) nil (get needs "fatigue"))  40.0)
+        anxiety   (safe-num (if (= needs nil) nil (get needs "anxiety"))  30.0)
         work-score (- ambition (* 0.6 fatigue) (* 0.4 anxiety))]
     (> work-score 10)))
 
 ;; 조퇴 의향 판단 (출근 중에 체크)
 (defn attendance-want-leave? [db cid]
   (let [needs (nth (db_query db "SELECT * FROM clone_needs WHERE clone_id=?" [cid]) 0)
-        fatigue  (if (= needs nil) 40 (* 1.0 (get needs "fatigue")))
-        anxiety  (if (= needs nil) 30 (* 1.0 (get needs "anxiety")))]
+        fatigue  (safe-num (if (= needs nil) nil (get needs "fatigue")) 40.0)
+        anxiety  (safe-num (if (= needs nil) nil (get needs "anxiety")) 30.0)]
     (or (> fatigue 80) (> anxiety 85))))
 
 ;; ── 출퇴근 로그 기록 ─────────────────────────────────────

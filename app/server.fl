@@ -4,6 +4,7 @@
 (load "/home/kimjin/freelang-v11/stdlib/http-client.fl")
 (load "../lib/clone-chat.fl")
 (load "../lib/bot.fl")
+(load "../lib/clone-lm.fl")
 
 (define DB "/home/kimjin/kim/Desktop/kim/01_Active_Projects/ai-village-fl/data/village.db")
 
@@ -32,6 +33,8 @@
 ;; 경제 시스템 초기화
 (eco-ensure-tables DB)
 (eco-init-all DB 0)
+;; 클론 LM 테이블 초기화 (학습은 틱마다 증분)
+(lm-ensure-table DB)
 
 ;; 설정 헬퍼
 (defn config-get-scale [db]
@@ -865,34 +868,31 @@
 
 (defn auto-tick []
   (let [t0 (now_iso)]
-    ;; 1. village-tick — 오류 격리 (DB 락 전파 차단)
     (try
-      (village-tick DB)
-      (catch e (println (str "[tick] ⚠️ 오류: " e))))
-    ;; 2. LLM 뉴스 — 별도 try-catch (village-tick DB 락과 분리)
-    (try
-      (let [tc-rows (db_query DB
-                     "SELECT CAST(value AS INTEGER) as v FROM village_config WHERE key='tick_count'" [])
-            tc   (if (> (length tc-rows) 0) (* 1 (get (nth tc-rows 0) "v")) 0)
-            next (+ tc 1)]
-        (db_exec DB "INSERT OR REPLACE INTO village_config(key,value) VALUES('tick_count',?)" [(str next)])
-        (if (= (% next 10) 0)
-          (do
-            (println (str "[tick] 📰 " next "틱 → LLM 뉴스 생성"))
-            (news-llm-tick))
-          nil))
-      (catch e2 (println (str "[tick] ⚠️ 뉴스/카운터 오류: " e2))))
-    ;; 3. 완료 로그
-    (println (str "[tick] ✅ 완료 [" t0 " → " (now_iso) "] → " (/ TICK-COOLDOWN 1000) "초 후 재실행"))
-    ;; 4. SSE 브로드캐스트 — 별도 try-catch
-    (try
-      (let [msg-cnt (get (nth (db_query DB "SELECT COUNT(*) c FROM messages" []) 0) "c")
-            gini-r  (nth (db_query DB "WITH r AS (SELECT COUNT(m.id) recv FROM clones c LEFT JOIN messages m ON m.to_id=c.id GROUP BY c.id), o AS (SELECT recv, ROW_NUMBER() OVER (ORDER BY recv) rn FROM r) SELECT ROUND(2.0*SUM(rn*recv)/((SELECT COUNT(*) FROM o)*SUM(recv))-((SELECT COUNT(*) FROM o)+1.0)/(SELECT COUNT(*) FROM o),4) gini FROM o" []) 0)
-            snap    (json_stringify {"type" "tick" "ts" (now_iso) "msg_total" msg-cnt "gini" (get gini-r "gini")})]
-        (sse_broadcast snap))
-      (catch e3 (println (str "[tick] ⚠️ SSE 오류: " e3))))
-    ;; 5. 다음 틱 예약 — 항상 실행 (오류와 무관)
-    (set_timeout "auto-tick" TICK-COOLDOWN)))
+      (do
+        (village-tick DB)
+        (try
+          (let [tc-rows (db_query DB
+                         "SELECT CAST(value AS INTEGER) as v FROM village_config WHERE key='tick_count'" [])
+                tc   (if (> (length tc-rows) 0) (* 1 (get (nth tc-rows 0) "v")) 0)
+                next (+ tc 1)]
+            (db_exec DB "INSERT OR REPLACE INTO village_config(key,value) VALUES('tick_count',?)" [(str next)])
+            (if (= (% next 10) 0)
+              (do (println (str "[tick] 📰 " next "틱 → LLM 뉴스 생성")) (news-llm-tick))
+              nil))
+          (catch e2 (println (str "[tick] ⚠️ 뉴스/카운터 오류: " e2))))
+        (println (str "[tick] ✅ 완료 [" t0 " → " (now_iso) "]"))
+        (try
+          (let [msg-cnt (get (nth (db_query DB "SELECT COUNT(*) c FROM messages" []) 0) "c")
+                gini-r  (nth (db_query DB "WITH r AS (SELECT COUNT(m.id) recv FROM clones c LEFT JOIN messages m ON m.to_id=c.id GROUP BY c.id), o AS (SELECT recv, ROW_NUMBER() OVER (ORDER BY recv) rn FROM r) SELECT ROUND(2.0*SUM(rn*recv)/((SELECT COUNT(*) FROM o)*SUM(recv))-((SELECT COUNT(*) FROM o)+1.0)/(SELECT COUNT(*) FROM o),4) gini FROM o" []) 0)
+                snap    (json_stringify {"type" "tick" "ts" (now_iso) "msg_total" msg-cnt "gini" (get gini-r "gini")})]
+            (sse_broadcast snap))
+          (catch e3 (println (str "[tick] ⚠️ SSE 오류: " e3)))))
+      (catch e (println (str "[tick] ⚠️ 오류: " e)))
+      (finally
+        (set_timeout "auto-tick" TICK-COOLDOWN)))))
+
+;; (초기 일괄 학습은 /lm/rebuild API로 수동 트리거 — 틱마다 증분 학습)
 
 ;; 최초 틱: 서버 시작 5초 후
 (set_timeout "auto-tick" 5000)
@@ -1691,6 +1691,124 @@
     })))
 
 (server_get "/compare/extra/:id1/:id2" "handle-compare-extra")
+
+;; ── LM API ───────────────────────────────────────────────
+(defn handle-lm-stats [req]
+  (server_json {"stats" (lm-stats)}))
+
+(defn handle-lm-generate [req]
+  (let [cid (str-to-num (get (get req "params") "id"))
+        msg (lm-generate cid)]
+    (server_json {"clone_id" cid "generated" msg})))
+
+;; 틱마다 비동기 LM 학습 (이벤트 루프 블록 방지)
+(defn lm-bg-tick []
+  (let [clones (clones-list DB)]
+    (lm-tick clones)))
+
+(defn lm-bg-rebuild []
+  (do
+    (println "[LM] 수동 재학습 시작...")
+    (let [clones (clones-list DB)]
+      (map (fn [$c] (lm-learn-new (* 1 (get $c "id")))) clones))
+    (println "[LM] 수동 재학습 완료")))
+
+(defn handle-lm-rebuild [req]
+  (do
+    (set_timeout "lm-bg-rebuild" 100)
+    (server_json {"ok" 1 "message" "재학습 백그라운드 시작됨"})))
+
+(defn handle-lm-debug [req]
+  (let [cid (str-to-num (get (get req "params") "id"))
+        last-id (lm-last-id cid)
+        msgs (db_query DB
+               "SELECT COUNT(*) as c FROM messages WHERE from_id=?" [cid])
+        msg-cnt (* 1 (get (nth msgs 0) "c"))
+        sample (db_query DB
+                 "SELECT id, body FROM messages WHERE from_id=? AND id > ? ORDER BY id LIMIT 3"
+                 [cid last-id])]
+    (server_json {
+      "clone_id"  cid
+      "last_id"   last-id
+      "msg_total" msg-cnt
+      "sample"    sample})))
+
+(server_get "/lm/stats"         "handle-lm-stats")
+(server_get "/lm/generate/:id"  "handle-lm-generate")
+(server_get "/lm/rebuild"       "handle-lm-rebuild")
+(server_get "/lm/debug/:id"     "handle-lm-debug")
+
+(defn handle-lm-reset [req]
+  (do
+    (db_exec DB "DELETE FROM village_config WHERE key LIKE 'lm_last_%'" [])
+    (db_exec DB "DELETE FROM clone_lm" [])
+    (println "[LM] last_id + trigram 전체 리셋")
+    (server_json {"ok" 1})))
+
+(server_get "/lm/reset" "handle-lm-reset")
+
+(defn handle-lm-test [req]
+  (do
+    ;; 직접 trigram 하나 삽입 테스트
+    (try
+      (do
+        (db_exec DB "INSERT OR IGNORE INTO clone_lm(clone_id,w1,w2,w3,count) VALUES(99,'TEST','TEST','TEST',0)" [])
+        (db_exec DB "UPDATE clone_lm SET count=count+1 WHERE clone_id=99 AND w1='TEST' AND w2='TEST' AND w3='TEST'" [])
+        (let [cnt (db_query DB "SELECT COUNT(*) as c FROM clone_lm WHERE clone_id=99" [])]
+          (server_json {"ok" 1 "count" (* 1 (get (nth cnt 0) "c"))})))
+      (catch $e
+        (server_json {"ok" 0 "error" (str $e)})))))
+
+(server_get "/lm/test-insert" "handle-lm-test")
+
+(defn handle-lm-test2 [req]
+  ;; 1번 클론 증분 학습 직접 테스트
+  (do
+    (db_exec DB "DELETE FROM clone_lm WHERE clone_id=1" [])
+    (db_exec DB "DELETE FROM village_config WHERE key='lm_last_1'" [])
+    (lm-learn-new 1)
+    (let [cnt (db_query DB "SELECT COUNT(*) as c FROM clone_lm WHERE clone_id=1" [])]
+      (server_json {"trigrams" (* 1 (get (nth cnt 0) "c"))}))))
+
+(server_get "/lm/test-learn" "handle-lm-test2")
+
+(defn handle-lm-test3 [req]
+  ;; lm-tokens 직접 호출 vs inline filter 비교
+  (let [body-fixed "안녕 세계 테스트"
+        toks-fixed (lm-tokens body-fixed)
+        msgs (db_query DB "SELECT body FROM messages WHERE from_id=1 ORDER BY id LIMIT 1" [])
+        body-db (get (nth msgs 0) "body")
+        toks-db (lm-tokens body-db)]
+    (server_json {
+      "fixed-toks" (length toks-fixed)
+      "fixed-t0"   (nth toks-fixed 0)
+      "db-body-len" (length body-db)
+      "db-toks" (length toks-db)
+      "db-t0"   (nth toks-db 0)})))
+
+(server_get "/lm/test-tokens" "handle-lm-test3")
+
+(defn handle-lm-test4 [req]
+  ;; messages 가져와서 첫 번째만 직접 trigram 생성
+  (let [msgs (db_query DB
+               "SELECT id, body FROM messages WHERE from_id=1 ORDER BY id LIMIT 1" [])]
+    (if (= (length msgs) 0)
+      (server_json {"error" "no messages"})
+      (let [msg (nth msgs 0)
+            body (get msg "body")
+            tokens (lm-tokens body)]
+        (db_exec DB "DELETE FROM clone_lm WHERE clone_id=888" [])
+        (try
+          (lm-learn-tokens 888 tokens)
+          (catch $e (println (str "[TEST4] 에러: " $e))))
+        (let [cnt (db_query DB "SELECT COUNT(*) as c FROM clone_lm WHERE clone_id=888" [])]
+          (server_json {
+            "body"    body
+            "tokens"  tokens
+            "tok-cnt" (length tokens)
+            "trigrams" (* 1 (get (nth cnt 0) "c"))}))))))
+
+(server_get "/lm/test-pipeline" "handle-lm-test4")
 
 (server_get "/observe/snapshot"  "handle-observe-snapshot")
 (server_get "/observe/gini"      "handle-observe-gini")

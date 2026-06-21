@@ -32,9 +32,15 @@
 ;; ── 전화 메시지 ──────────────────────────────────────
 (defn phone-body [db cid persona to-name points]
   (let [lv     (vocab-level db cid)
-        intent (comms-intent db cid)]
+        intent (comms-intent db cid)
+        ;; LM 생성 시도 (trigram 30개 이상이면)
+        lm-msg (try (lm-generate db cid) (catch $e nil))]
     (cond
+      ;; LM 데이터 충분 → 자기 말투로 생성 (최우선)
+      (not (= lm-msg nil)) lm-msg
+      ;; grammar.fl N-gram 체인 (어휘 레벨 11+)
       (>= lv 11) (build-short-message db cid to-name intent persona)
+      ;; LETTER 어휘만 있음
       (= lv 10)
         (let [ws (vocab-by-fn db cid "LETTER" 3)
               w0 (if (> (length ws) 0) (get (nth ws 0) "w") "")

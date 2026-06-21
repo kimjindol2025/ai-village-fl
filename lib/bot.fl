@@ -1,0 +1,120 @@
+;; bot.fl — AI Village 클론 봇 시스템 (Discord 봇 방식)
+;; WebSocket 실시간 채팅 + 이벤트 push
+;; WS URL: ws://localhost:39100
+
+;; ── 세션 테이블 (SQLite) ─────────────────────────────────
+(defn bot-ensure-tables [db]
+  (db_create db "CREATE TABLE IF NOT EXISTS bot_sessions (
+    session_id  TEXT PRIMARY KEY,
+    clone_id    INTEGER NOT NULL,
+    joined_at   TEXT NOT NULL
+  )"))
+
+(defn bot-register [db session-id clone-id]
+  (db_exec db
+    "INSERT OR REPLACE INTO bot_sessions(session_id,clone_id,joined_at)
+     VALUES(?,?,?)"
+    [session-id clone-id (now_iso)]))
+
+(defn bot-unregister [db session-id]
+  (db_exec db
+    "DELETE FROM bot_sessions WHERE session_id=?" [session-id]))
+
+(defn bot-get-clone-id [db session-id]
+  (let [rows (db_query db
+        "SELECT clone_id FROM bot_sessions WHERE session_id=?" [session-id])]
+    (if (> (length rows) 0)
+      (* 1 (get (nth rows 0) "clone_id"))
+      nil)))
+
+(defn bot-sessions-for-clone [db clone-id]
+  (map (fn [r] (get r "session_id"))
+    (db_query db
+      "SELECT session_id FROM bot_sessions WHERE clone_id=?" [clone-id])))
+
+(defn bot-all-sessions [db]
+  (db_query db "SELECT session_id, clone_id FROM bot_sessions" []))
+
+;; ── 메시지 전송 헬퍼 ────────────────────────────────────
+(defn bot-send [session-id evt payload]
+  (ws_send_to_client session-id
+    (json_stringify (assoc payload "type" evt))))
+
+;; 특정 클론에 연결된 모든 세션에 push
+(defn bot-push-to-clone [db clone-id evt payload]
+  (let [sids (bot-sessions-for-clone db clone-id)
+        msg  (json_stringify (assoc payload "type" evt "ts" (now_iso)))]
+    (map (fn [sid] (ws_send_to_client sid msg)) sids)))
+
+;; 모든 연결에 브로드캐스트
+(defn bot-broadcast [db evt payload]
+  (let [sessions (bot-all-sessions db)
+        msg      (json_stringify (assoc payload "type" evt "ts" (now_iso)))]
+    (map (fn [s] (ws_send_to_client (get s "session_id") msg)) sessions)))
+
+;; ── 메시지 핸들러 ───────────────────────────────────────
+;; 클라이언트 → 서버 메시지 형식:
+;; {"type":"auth",  "clone_id":1}          -- 클론 선택
+;; {"type":"chat",  "message":"안녕"}      -- 채팅
+;; {"type":"store", "key":"k","value":"v"} -- 저장소 쓰기
+;; {"type":"ping"}                         -- 연결 유지
+
+(defn bot-handle-auth [db session-id clone-id]
+  (let [clone (clone-get db clone-id)]
+    (if (= clone nil)
+      (bot-send session-id "error" {"msg" "clone not found"})
+      (do
+        (bot-register db session-id clone-id)
+        (bot-send session-id "ready" {
+          "clone_id"    clone-id
+          "name"        (get clone "name")
+          "personality" (get clone "personality")
+          "avatar"      (get clone "avatar")
+          "history"     (chat-history db clone-id 20)
+          "storage"     (storage-all db clone-id)
+        })))))
+
+(defn bot-handle-chat [db session-id user-msg]
+  (let [clone-id (bot-get-clone-id db session-id)]
+    (if (= clone-id nil)
+      (bot-send session-id "error" {"msg" "not authenticated — send auth first"})
+      (if (or (= user-msg nil) (= user-msg ""))
+        (bot-send session-id "error" {"msg" "empty message"})
+        (do
+          (bot-send session-id "typing" {"clone_id" clone-id})
+          (chat-add db clone-id "user" user-msg)
+          (let [raw-ans (chat-respond db clone-id user-msg)
+                answer  (if (= raw-ans nil) "..." raw-ans)]
+            (chat-add db clone-id "clone" answer)
+            (needs-satisfy db clone-id "loneliness" 5.0)
+            (bot-send session-id "message" {
+              "from"     "clone"
+              "clone_id" clone-id
+              "text"     answer
+              "ts"       (now_iso)
+            })))))))
+
+(defn bot-handle-store [db session-id key value]
+  (let [clone-id (bot-get-clone-id db session-id)]
+    (if (= clone-id nil)
+      (bot-send session-id "error" {"msg" "not authenticated"})
+      (do
+        (storage-set db clone-id key value)
+        (bot-send session-id "stored" {"key" key "clone_id" clone-id})))))
+
+(defn bot-handle-message [db session-id data]
+  (let [parsed (json_parse data)]
+    (if (= parsed nil)
+      (bot-send session-id "error" {"msg" "invalid JSON"})
+      (let [msg-type (get parsed "type")]
+        (cond
+          (= msg-type "auth")
+            (bot-handle-auth db session-id (get parsed "clone_id"))
+          (= msg-type "chat")
+            (bot-handle-chat db session-id (get parsed "message"))
+          (= msg-type "store")
+            (bot-handle-store db session-id (get parsed "key") (get parsed "value"))
+          (= msg-type "ping")
+            (bot-send session-id "pong" {"ts" (now_iso)})
+          true
+            (bot-send session-id "error" {"msg" (str "unknown: " msg-type)}))))))

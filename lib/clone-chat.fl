@@ -1,0 +1,163 @@
+;; clone-chat.fl — 클론 채팅 + 개별 저장소 시스템
+;; 각 클론이 고유 채팅방 + private key-value 저장소를 가짐
+
+;; ── 테이블 ──────────────────────────────────────────────
+(defn chat-ensure-tables [db]
+  ;; 대화 이력
+  (db_create db "CREATE TABLE IF NOT EXISTS clone_chat (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    clone_id   INTEGER NOT NULL,
+    role       TEXT NOT NULL,
+    message    TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )")
+  ;; 클론 개별 저장소 (key-value)
+  (db_create db "CREATE TABLE IF NOT EXISTS clone_storage (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    clone_id   INTEGER NOT NULL,
+    key        TEXT NOT NULL,
+    value      TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(clone_id, key)
+  )"))
+
+;; ── 채팅 이력 ────────────────────────────────────────────
+(defn chat-add [db clone-id role message]
+  (db_insert db "clone_chat" {
+    "clone_id"   clone-id
+    "role"       role
+    "message"    message
+    "created_at" (now_iso)
+  }))
+
+(defn chat-history [db clone-id n]
+  (db_query db
+    "SELECT role, message, created_at FROM clone_chat
+     WHERE clone_id=? ORDER BY id DESC LIMIT ?" [clone-id n]))
+
+(defn chat-history-asc [db clone-id n]
+  (db_query db
+    "SELECT role, message, created_at FROM clone_chat
+     WHERE clone_id=? ORDER BY id ASC" [clone-id]))
+
+;; ── 개별 저장소 ─────────────────────────────────────────
+(defn storage-get [db clone-id key]
+  (let [rows (db_query db
+        "SELECT value FROM clone_storage WHERE clone_id=? AND key=?" [clone-id key])]
+    (if (> (length rows) 0)
+      (get (nth rows 0) "value")
+      nil)))
+
+(defn storage-set [db clone-id key value]
+  (db_exec db
+    "INSERT INTO clone_storage(clone_id,key,value,updated_at)
+     VALUES(?,?,?,?)
+     ON CONFLICT(clone_id,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at"
+    [clone-id key value (now_iso)]))
+
+(defn storage-all [db clone-id]
+  (db_query db
+    "SELECT key, value, updated_at FROM clone_storage WHERE clone_id=? ORDER BY key" [clone-id]))
+
+;; ── Groq 채팅 호출 ──────────────────────────────────────
+(define GROQ-URL "https://api.groq.com/openai/v1/chat/completions")
+
+(defn groq-chat [system-msg user-msg]
+  (let [key (shell_env "GROQ_API_KEY")]
+    (if (or (= key nil) (= key ""))
+      nil
+      (let [;; 줄바꿈 제거 (json_stringify가 \n을 이스케이프 안 함)
+            sys-clean  (str-replace (str-replace system-msg "\n" " ") "\r" " ")
+            user-clean (str-replace (str-replace user-msg   "\n" " ") "\r" " ")
+            body-str (json_stringify {
+                        "model"       "llama-3.3-70b-versatile"
+                        "messages"    [{"role" "system" "content" sys-clean}
+                                       {"role" "user"   "content" user-clean}]
+                        "max_tokens"  250
+                        "temperature" 0.85})
+            headers  {"Authorization" (str "Bearer " key)
+                      "Content-Type"  "application/json"}
+            result   (http_request "POST" GROQ-URL headers body-str)]
+        (if (= result nil) nil
+          (let [body-raw (get result "body")]
+            (if (= body-raw nil) nil
+              (let [parsed (json_parse body-raw)]
+                (if (= parsed nil) nil
+                  (get (get
+                    (nth (get parsed "choices") 0)
+                    "message") "content"))))))))))
+
+;; ── 성격별 폴백 응답 (LLM 없을 때) ─────────────────────
+(define FALLBACK-GREET {
+  "GUARDIAN"     "마을을 지키는 게 내 역할이야. 뭐가 궁금해?"
+  "LEADER"       "나한테 직접 물어봐서 좋아. 뭐든 말해봐."
+  "ANALYZER"     "흥미로운 질문이네. 데이터를 좀 더 모아봐야 알 것 같아."
+  "RESEARCHER"   "이거 연구해봤는데 말이야..."
+  "EXPLORER"     "오, 새로운 주제다! 탐험해보자고."
+  "CREATOR"      "생각이 많아서 정리하기 좀 어렵긴 한데..."
+  "COMMUNICATOR" "얘기 나눠줘서 고마워! 나도 할 말 많아."
+  "INTEGRATOR"   "모두의 입장을 생각해봤는데..."
+})
+
+(defn fallback-response [clone persona needs]
+  (let [raw  (get FALLBACK-GREET persona)
+        base (if (= raw nil) "지금은 말이 좀 없어. 나중에 또 얘기해." raw)
+        anx  (* 1.0 (if (= needs nil) 30.0 (get needs "anxiety")))]
+    (if (> anx 75)
+      (str "솔직히 요즘 좀 불안해. " base)
+      base)))
+
+;; ── 채팅 응답 생성 (Groq → 폴백 순서) ──────────────────
+(defn chat-make-prompt [clone idn needs storage-items prev-chats user-msg]
+  (let [cname   (get clone "name")
+        persona (get clone "personality")
+        ;; \n 대신 | 구분자 사용 (json_stringify가 \n 이스케이프 안 해서 400 오류 방지)
+        storage-str (if (> (length storage-items) 0)
+          (str " | 기억: "
+            (reduce (fn [s i] (str s (get i "key") "=" (get i "value") " ")) "" storage-items))
+          "")
+        prev-str (if (> (length prev-chats) 0)
+          (str " | 이전대화: "
+            (reduce (fn [s c]
+              (str s "[" (get c "role") "]" (get c "message") " "))
+            "" prev-chats))
+          "")]
+    (str
+      "현재 내 상태: 외로움" (floor (* 1.0 (if (= needs nil) 30 (get needs "loneliness")))) "%"
+      " 불안" (floor (* 1.0 (if (= needs nil) 30 (get needs "anxiety")))) "%"
+      " 야망" (floor (* 1.0 (if (= needs nil) 50 (get needs "ambition")))) "%."
+      storage-str
+      prev-str
+      " 상대방이 나에게 말했다: \"" user-msg "\""
+      " 이 말에 직접 답해라. 위 감정 상태가 말투에 자연스럽게 배어나와야 한다.")))
+
+(defn chat-respond [db clone-id user-msg]
+  (let [clone   (clone-get db clone-id)
+        idn     (identity-get db clone-id)
+        needs   (let [rows (db_query db "SELECT * FROM clone_needs WHERE clone_id=?" [clone-id])]
+                  (if (> (length rows) 0) (nth rows 0) nil))
+        storage-items (storage-all db clone-id)
+        ;; 최근 5번 대화 (시간순)
+        prev-chats (let [hist (chat-history db clone-id 10)]
+                     (filter (fn [c] (not (= c nil))) hist))
+        cname   (if (= clone nil) "?" (get clone "name"))
+        persona (if (= clone nil) "COMMUNICATOR" (get clone "personality"))
+        purpose (if (= idn nil) "" (get idn "purpose"))
+        values  (if (= idn nil) "" (get idn "clone_values"))
+        prompt  (if (= clone nil)
+                  user-msg
+                  (chat-make-prompt clone idn needs storage-items prev-chats user-msg))
+        sys-prompt (str
+          "너는 " cname "이다. AI 마을에 사는 주민이고 성격은 " persona "이다."
+          (if (= purpose "") "" (str " 목적: " purpose "."))
+          (if (= values  "") "" (str " 가치관: " values "."))
+          " [역할극 규칙] 너는 지금 인터뷰 대상이다. 질문에 직접, 솔직하게 1인칭으로 답해라."
+          " 절대 금지: '도와드릴게요', '무엇을 도와', '안녕하세요', '클론입니다' 같은 소개 멘트."
+          " 예시 — Q:'외롭지 않아?' A:'솔직히 요즘 말 걸어오는 클론이 없어서 좀 그래.'"
+          " 예시 — Q:'힘들지 않아?' A:'힘들긴 한데 이게 내 일이라서 어쩌겠어.'"
+          " 이런 식으로 짧고 솔직하게 한국어로만 답해라.")
+        groq-ans  (groq-chat sys-prompt prompt)
+        ;; ollama 비활성화 (외부함수 의존성 제거)
+        fallback (fallback-response clone persona needs)
+        answer   (if (not (= groq-ans nil)) groq-ans fallback)]
+    (if (= answer nil) fallback answer)))

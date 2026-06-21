@@ -728,7 +728,7 @@
                            (+ (* old-recent 0.9)
                               (if is-ok 10.0 0.0)
                               decay)))
-              grad       (if (and (>= new-recent 90.0) (>= new-qc 20)) 1 0)]
+              grad       (if (and (>= new-recent 80.0) (>= new-qc 20)) 1 0)]
 
           (db_exec db
             "UPDATE school_log

@@ -1,35 +1,84 @@
 ;; cheer-store.fl — 지친 클론에게 친한 친구가 응원 메시지 전송
 
-;; 응원 메시지 풀
+;; 응원 메시지 풀 (70개 — 충분한 다양성)
 (define CHEER-MSGS
-  ;; 위로
+  ;; 위로 (16)
   ["야, 요즘 많이 힘들지? 내가 있어."
    "피곤해 보여. 잠깐 쉬어도 괜찮아."
    "힘든 거 혼자 다 안고 있지 마."
    "지쳐 보여도 잘하고 있어. 진짜로."
    "오늘 하루도 수고했어."
-   ;; 일상 안부
+   "몸은 좀 어때? 너무 무리하지 마."
+   "지금 많이 힘들지? 괜찮아, 다 지나가."
+   "너 요즘 무리하는 거 다 보여. 쉬어도 돼."
+   "힘든 시간도 결국 지나가. 조금만 더."
+   "완벽하지 않아도 괜찮아. 넌 충분히 잘 하고 있어."
+   "나도 옆에 있을게. 혼자 아니야."
+   "지쳐도 돼. 그래도 내일은 또 달라."
+   "오늘 너무 많이 했잖아. 그만 쉬어."
+   "잘 모르겠을 때도 있잖아. 그게 정상이야."
+   "실수해도 괜찮아. 다음엔 더 잘 할 수 있어."
+   "지금 네 속도가 맞아. 남이랑 비교하지 마."
+   ;; 일상 안부 (14)
    "밥은 먹었어? 요즘 어때?"
    "오늘 날씨 좋더라. 잠깐 바람 쐬러 나가볼까?"
    "뭐 하고 있어? 갑자기 생각났어."
    "요즘 좀 어때? 연락 못 해서 미안."
    "나 지금 할 일 다 했는데, 넌?"
-   ;; 격려
+   "오늘 뭐 먹었어? 나는 컵라면이었어."
+   "퇴근하고 뭐 하려고? 같이 뭐 할까?"
+   "어제 잘 잤어? 표정이 좀 피곤해 보여서."
+   "요즘 날씨가 이래서 더 처지는 것 같아."
+   "주말에 뭐 할 거야? 그냥 궁금해서."
+   "오늘 뭔가 달라 보이더라. 좋은 일 있었어?"
+   "갑자기 떠올라서. 별일 없지?"
+   "너 목소리 요즘 좀 달라 보여. 괜찮아?"
+   "나도 요즘 이러저러한데, 넌 어때?"
+   ;; 격려 (14)
    "네 페이스가 맞아. 서두르지 마."
    "어제보다 오늘이 낫잖아. 그거면 돼."
    "옆에서 같이 하면 뭐든 덜 무서워."
    "기대 이상으로 잘 하고 있어."
-   ;; 감정 공유
+   "네가 이만큼 한 거 알아? 대단한 거야."
+   "조금씩이라도 앞으로 가고 있잖아."
+   "흔들려도 괜찮아. 다시 잡으면 돼."
+   "포기하지 않는 게 제일 용감한 거야."
+   "지금 힘든 건 그만큼 진지하게 하고 있다는 뜻이야."
+   "넌 할 수 있어. 내가 제일 잘 알아."
+   "느리더라도 멈추지 않으면 결국 도착해."
+   "지금 이 순간도 나중엔 다 경험이 돼."
+   "아직 충분히 시간 있어. 서두르지 않아도 돼."
+   "너 생각보다 훨씬 강해."
+   ;; 감정 공유 (12)
    "나도 요즘 좀 지쳐서. 같이 쉬자."
    "생각보다 어렵더라, 이 마을. 넌 어때?"
    "오늘 나한테 좋은 일이 있었는데 너한테 제일 먼저 말하고 싶었어."
    "솔직히 나도 가끔 모르겠어. 근데 같이 있으니까 괜찮아."
-   ;; 짧은 리액션
+   "나도 사실 비슷하게 힘들었어. 이제 좀 나아졌는데."
+   "너한테만 말하는 건데, 나도 요즘 좀 흔들려."
+   "같이 힘든 시간을 보내는 게 더 진한 것 같아."
+   "서로 힘들 때 얘기할 수 있어서 다행이야."
+   "나도 한 번씩 그런 생각 해. 넌 어떻게 버텨?"
+   "우리 같이 잘 버티고 있는 거잖아."
+   "이 마을에서 넌 나한테 제일 편한 사람이야."
+   "솔직하게 말해줘서 고마워. 나도 그래."
+   ;; 짧은 리액션 (14)
    "잘 될 거야."
    "파이팅이야."
-   "뭔가 맛있는 거 먹어. 그게 먼저야."])
+   "뭔가 맛있는 거 먹어. 그게 먼저야."
+   "힘내!"
+   "괜찮아, 넌 할 수 있어."
+   "그래도 잘하고 있어."
+   "뭐든 천천히 해도 돼."
+   "오늘도 수고했어. 진심으로."
+   "나 여기 있어."
+   "같이 있을게."
+   "넌 혼자가 아니야."
+   "조금만 더 버텨봐."
+   "내일은 더 나아질 거야."
+   "잘 될 거야, 꼭."])
 
-;; 3틱 쿨다운: cheer 메모리에서 마지막 전송 틱 확인
+;; 15틱 쿨다운: cheer 메모리에서 마지막 전송 틱 확인
 (defn cheer-cooldown-ok [db giver-id receiver-id cur-tick]
   (let [rows (db_query db
         "SELECT detail FROM clone_memories
@@ -40,7 +89,24 @@
       (let [detail (get (nth rows 0) "detail")
             nums   (extract_numbers detail)
             last-t (if (> (length nums) 0) (* 1 (nth nums 0)) 0)]
-        (if (>= (- cur-tick last-t) 3) 1 0)))))
+        (if (>= (- cur-tick last-t) 15) 1 0)))))
+
+;; 최근 메시지와 중복 방지 (let-lambda 재귀 금지 → 외부 defn)
+(defn cheer-try-pick [recent-set msg-pool pool-len attempt]
+  (let [idx (rand-int pool-len)
+        txt (nth msg-pool idx)
+        dup (length (filter (fn [$r] (= $r txt)) recent-set))]
+    (if (and (> dup 0) (< attempt 5))
+      (cheer-try-pick recent-set msg-pool pool-len (+ attempt 1))
+      txt)))
+
+(defn cheer-pick-unique [db sender-id msg-pool]
+  (let [recent-rows (db_query db
+        "SELECT body FROM messages
+         WHERE from_id=? ORDER BY id DESC LIMIT 10" [sender-id])
+        recent-set (map (fn [$r] (get $r "body")) recent-rows)
+        pool-len   (length msg-pool)]
+    (cheer-try-pick recent-set msg-pool pool-len 0)))
 
 ;; 지친 상태 판단: 야망 < 30 OR 피로도 >= 75
 (defn clone-needs-cheer [db clone-id fat-level]
@@ -78,8 +144,7 @@
                     fname  (get friend "name")
                     ok     (cheer-cooldown-ok db fid cid tick)]
                 (if (= ok 1)
-                  (let [msg-idx  (- (rand-int (length CHEER-MSGS)) 0)
-                        msg-txt  (nth CHEER-MSGS msg-idx)
+                  (let [msg-txt  (cheer-pick-unique db fid CHEER-MSGS)
                         full-msg (str fname ": " msg-txt)]
                     (do
                       (msg-send db fid cid "phone" nil full-msg)

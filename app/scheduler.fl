@@ -485,4 +485,10 @@
       (cheer-tick db clones)
       ;; 매 틱 언어 학습 — 경험 기반 어휘 weight 조정
       (map (fn [c] (lang-learn-tick db (get c "id"))) clones)
+      ;; LM 증분 학습: 10틱마다 1회 (이벤트 루프 과부하 방지)
+      (let [bt-rows2 (db_query db "SELECT CAST(value AS INTEGER) as v FROM village_config WHERE key='bank_tick'" [])
+            cur-tick (if (> (length bt-rows2) 0) (* 1 (get (nth bt-rows2 0) "v")) 0)]
+        (if (= 0 (- cur-tick (* (floor (/ cur-tick 10)) 10)))
+          (set_timeout "lm-bg-tick" 200)
+          nil))
       (println "[tick] 완료"))))

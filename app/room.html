@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>클론 채팅방</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --bg: #0f1117; --card: #1a1d27; --border: #2a2d3a;
+    --text: #e2e8f0; --muted: #64748b; --accent: #6366f1;
+    --green: #22c55e; --red: #ef4444; --yellow: #f59e0b;
+  }
+  body { background: var(--bg); color: var(--text); font-family: 'Segoe UI', system-ui, sans-serif;
+         display: flex; flex-direction: column; height: 100vh; }
+
+  /* ── 헤더 ── */
+  .room-header {
+    background: var(--card); border-bottom: 1px solid var(--border);
+    padding: 12px 20px; display: flex; align-items: center; gap: 14px;
+    flex-shrink: 0;
+  }
+  .clone-avatar { font-size: 36px; width: 52px; height: 52px;
+                  background: var(--bg); border-radius: 50%;
+                  display: flex; align-items: center; justify-content: center;
+                  border: 2px solid var(--accent); }
+  .clone-info { flex: 1; }
+  .clone-name { font-size: 18px; font-weight: 700; }
+  .clone-persona { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .needs-bar-row { display: flex; gap: 6px; margin-top: 5px; flex-wrap: wrap; }
+  .needs-chip {
+    font-size: 10px; padding: 2px 7px; border-radius: 4px; font-weight: 700;
+    background: #1e293b; border: 1px solid var(--border);
+  }
+  .needs-chip.high-anx { border-color: var(--red); color: var(--red); }
+  .needs-chip.high-lon { border-color: var(--yellow); color: var(--yellow); }
+  .needs-chip.high-amb { border-color: var(--accent); color: var(--accent); }
+  .header-btns { display: flex; gap: 8px; }
+  .btn-sm {
+    background: none; border: 1px solid var(--border); color: var(--muted);
+    padding: 5px 12px; border-radius: 6px; cursor: pointer; font-size: 12px;
+  }
+  .btn-sm:hover { border-color: var(--accent); color: var(--text); }
+  .btn-sm.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .back-link { text-decoration: none; color: var(--muted); font-size: 20px; line-height: 1; }
+  .back-link:hover { color: var(--text); }
+
+  /* ── 메인 레이아웃 ── */
+  .main { display: flex; flex: 1; overflow: hidden; }
+
+  /* ── 채팅 영역 ── */
+  .chat-wrap { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+  .chat-messages { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 12px; }
+  .chat-messages::-webkit-scrollbar { width: 4px; }
+  .chat-messages::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+
+  .msg-bubble { display: flex; gap: 10px; max-width: 75%; }
+  .msg-bubble.user { align-self: flex-end; flex-direction: row-reverse; }
+  .msg-bubble.clone { align-self: flex-start; }
+  .bubble-avatar { width: 32px; height: 32px; border-radius: 50%; font-size: 18px;
+                   background: var(--bg); display: flex; align-items: center; justify-content: center;
+                   flex-shrink: 0; border: 1px solid var(--border); }
+  .bubble-body { display: flex; flex-direction: column; gap: 3px; }
+  .bubble-text {
+    padding: 10px 14px; border-radius: 12px; font-size: 14px; line-height: 1.55;
+  }
+  .msg-bubble.user   .bubble-text { background: var(--accent); color: #fff; border-radius: 12px 12px 2px 12px; }
+  .msg-bubble.clone  .bubble-text { background: var(--card); border: 1px solid var(--border); border-radius: 12px 12px 12px 2px; }
+  .bubble-time { font-size: 10px; color: var(--muted); padding: 0 4px; }
+  .msg-bubble.user .bubble-time { text-align: right; }
+
+  .typing-indicator { display: none; align-self: flex-start; padding: 12px 16px;
+                      background: var(--card); border: 1px solid var(--border);
+                      border-radius: 12px; font-size: 13px; color: var(--muted); }
+  .typing-indicator.visible { display: block; }
+  .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+          background: var(--muted); margin: 0 2px;
+          animation: bounce 1.2s infinite ease-in-out; }
+  .dot:nth-child(2) { animation-delay: .2s; }
+  .dot:nth-child(3) { animation-delay: .4s; }
+  @keyframes bounce { 0%,80%,100%{transform:translateY(0)} 40%{transform:translateY(-6px)} }
+
+  /* ── 입력창 ── */
+  .chat-input-bar {
+    background: var(--card); border-top: 1px solid var(--border);
+    padding: 12px 16px; display: flex; gap: 10px; flex-shrink: 0;
+  }
+  .chat-input {
+    flex: 1; background: var(--bg); border: 1px solid var(--border);
+    color: var(--text); padding: 10px 14px; border-radius: 8px;
+    font-size: 14px; resize: none; max-height: 100px; font-family: inherit;
+    outline: none;
+  }
+  .chat-input:focus { border-color: var(--accent); }
+  .send-btn {
+    background: var(--accent); color: #fff; border: none;
+    padding: 10px 18px; border-radius: 8px; cursor: pointer; font-size: 14px; font-weight: 700;
+  }
+  .send-btn:hover { background: #4f46e5; }
+  .send-btn:disabled { opacity: .5; cursor: not-allowed; }
+
+  /* ── 사이드패널 ── */
+  .side-panel {
+    width: 280px; border-left: 1px solid var(--border); background: var(--card);
+    display: flex; flex-direction: column; overflow: hidden;
+    transition: width .25s;
+  }
+  .side-panel.hidden { width: 0; }
+  .side-tabs { display: flex; border-bottom: 1px solid var(--border); flex-shrink: 0; }
+  .side-tab {
+    flex: 1; padding: 10px; background: none; border: none; color: var(--muted);
+    cursor: pointer; font-size: 12px; font-weight: 700; border-bottom: 2px solid transparent;
+  }
+  .side-tab.active { color: var(--text); border-bottom-color: var(--accent); }
+  .side-body { flex: 1; overflow-y: auto; padding: 14px; }
+  .side-body::-webkit-scrollbar { width: 3px; }
+  .side-body::-webkit-scrollbar-thumb { background: var(--border); }
+
+  .info-row { display: flex; gap: 6px; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 12px; }
+  .info-row:last-child { border-bottom: none; }
+  .info-label { color: var(--muted); width: 56px; flex-shrink: 0; }
+  .info-val { flex: 1; color: var(--text); }
+
+  .storage-item { padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 12px; }
+  .storage-item:last-child { border-bottom: none; }
+  .storage-key { color: var(--muted); font-size: 10px; margin-bottom: 2px; }
+  .storage-val { color: var(--text); }
+
+  .storage-add-wrap { display: flex; flex-direction: column; gap: 6px; margin-top: 10px;
+                      padding-top: 10px; border-top: 1px solid var(--border); }
+  .storage-input { background: var(--bg); border: 1px solid var(--border); color: var(--text);
+                   padding: 6px 8px; border-radius: 5px; font-size: 12px; outline: none; }
+  .storage-input:focus { border-color: var(--accent); }
+  .storage-save-btn { background: var(--accent); color: #fff; border: none; padding: 6px;
+                       border-radius: 5px; cursor: pointer; font-size: 12px; font-weight: 700; }
+
+  .mem-item { padding: 6px 8px; background: var(--bg); border-radius: 6px;
+              margin-bottom: 6px; font-size: 11px; line-height: 1.5; color: #94a3b8; }
+
+  /* 빈 상태 */
+  .empty-chat { flex: 1; display: flex; flex-direction: column; align-items: center;
+                justify-content: center; gap: 12px; color: var(--muted); }
+  .empty-avatar { font-size: 64px; }
+  .empty-text { font-size: 15px; }
+
+  /* WS 상태 */
+  .ws-status { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); }
+  .ws-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--red); transition: background .3s; }
+
+  /* 토스트 */
+  #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+           background: #1e293b; border: 1px solid var(--border); color: var(--text);
+           padding: 8px 16px; border-radius: 8px; font-size: 13px;
+           opacity: 0; transition: opacity .3s; pointer-events: none; z-index: 99; }
+  #toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+
+<div class="room-header">
+  <a class="back-link" href="/" title="대시보드로">←</a>
+  <div class="clone-avatar" id="header-avatar">?</div>
+  <div class="clone-info">
+    <div class="clone-name" id="header-name">로딩 중...</div>
+    <div class="clone-persona" id="header-persona"></div>
+    <div class="needs-bar-row" id="header-needs"></div>
+  </div>
+  <div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">
+    <div class="ws-status">
+      <span class="ws-dot" id="ws-dot"></span>
+      <span id="ws-label">연결 중...</span>
+    </div>
+    <div style="display:flex;gap:6px">
+      <button class="btn-sm" id="btn-side">📋 정보</button>
+      <button class="btn-sm" id="btn-clear" title="대화 초기화">🗑 지우기</button>
+    </div>
+  </div>
+</div>
+
+<div class="main">
+  <div class="chat-wrap">
+    <div class="chat-messages" id="chat-messages">
+      <div class="empty-chat" id="empty-state">
+        <div class="empty-avatar" id="empty-avatar">🤖</div>
+        <div class="empty-text">첫 메시지를 보내보세요</div>
+      </div>
+    </div>
+    <div class="typing-indicator" id="typing">
+      <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+    </div>
+    <div class="chat-input-bar">
+      <textarea class="chat-input" id="chat-input" rows="1" placeholder="메시지 입력..."></textarea>
+      <button class="send-btn" id="send-btn">전송</button>
+    </div>
+  </div>
+
+  <div class="side-panel hidden" id="side-panel">
+    <div class="side-tabs">
+      <button class="side-tab active" id="tab-info">클론 정보</button>
+      <button class="side-tab" id="tab-storage">저장소</button>
+      <button class="side-tab" id="tab-memory">기억</button>
+    </div>
+    <div class="side-body" id="side-body"></div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+const pathParts = location.pathname.split('/');
+const CLONE_ID = parseInt(pathParts[pathParts.length - 1]) || 1;
+const API = '';
+
+const PERSONA_KO = {
+  GUARDIAN:'가디언 🛡', LEADER:'리더 👑', ANALYZER:'분석가 🔬',
+  RESEARCHER:'연구자 📚', EXPLORER:'탐험가 🧭', CREATOR:'창작자 🎨',
+  COMMUNICATOR:'소통자 💬', INTEGRATOR:'통합자 🔄'
+};
+const CLONE_EMOJI = {
+  1:'🛡', 2:'👑', 3:'🔬', 4:'📚', 5:'🧭', 6:'🎨', 7:'💬', 8:'🔄', 9:'⭐', 10:'🌙'
+};
+
+let cloneData = null;
+let sideTab = 'info';
+
+// ── WebSocket (Discord 봇 방식) ──────────────────────────
+let ws = null;
+let wsReady = false;
+let pingTimer = null;
+
+function wsStatus(connected) {
+  const dot = document.getElementById('ws-dot');
+  const label = document.getElementById('ws-label');
+  if (!dot) return;
+  dot.style.background = connected ? '#22c55e' : '#ef4444';
+  label.textContent = connected ? '봇 연결됨' : '연결 중...';
+}
+
+function connectWS() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(proto + '://' + location.host);
+  wsStatus(false);
+
+  ws.onopen = () => {
+    ws.send(JSON.stringify({type: 'auth', clone_id: CLONE_ID}));
+    pingTimer = setInterval(() => {
+      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({type:'ping'}));
+    }, 25000);
+  };
+
+  ws.onmessage = (e) => {
+    let msg;
+    try { msg = JSON.parse(e.data); } catch { return; }
+    onBotEvent(msg);
+  };
+
+  ws.onclose = () => {
+    wsReady = false;
+    wsStatus(false);
+    clearInterval(pingTimer);
+    setTimeout(connectWS, 3000);
+  };
+
+  ws.onerror = () => ws.close();
+}
+
+function onBotEvent(msg) {
+  const container = document.getElementById('chat-messages');
+  const empty     = document.getElementById('empty-state');
+  const typing    = document.getElementById('typing');
+  const sendBtn   = document.getElementById('send-btn');
+
+  switch (msg.type) {
+    case 'ready':
+      wsReady = true;
+      wsStatus(true);
+      // 이력 렌더링
+      if (msg.history && msg.history.length > 0) {
+        empty.style.display = 'none';
+        container.innerHTML = [...msg.history].reverse()
+          .map(m => renderMsg(m.role, m.message, m.created_at)).join('');
+        container.scrollTop = container.scrollHeight;
+      }
+      break;
+
+    case 'typing':
+      typing.classList.add('visible');
+      container.scrollTop = container.scrollHeight;
+      break;
+
+    case 'message':
+      typing.classList.remove('visible');
+      sendBtn.disabled = false;
+      if (msg.from === 'clone') {
+        empty.style.display = 'none';
+        container.insertAdjacentHTML('beforeend', renderMsg('clone', msg.text, msg.ts));
+        container.scrollTop = container.scrollHeight;
+        loadCloneProfile();
+      }
+      break;
+
+    case 'stored':
+      toast('✅ 저장됨');
+      loadSidePanel();
+      break;
+
+    case 'error':
+      toast('⚠️ ' + (msg.msg || '오류'), false);
+      typing.classList.remove('visible');
+      sendBtn.disabled = false;
+      break;
+
+    case 'pong':
+      break;
+  }
+}
+
+function wsSend(obj) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(obj));
+    return true;
+  }
+  return false;
+}
+
+function timeAgo(isoStr) {
+  const d = new Date(isoStr);
+  const diff = Math.floor((Date.now() - d) / 1000);
+  if (diff < 60) return diff + '초 전';
+  if (diff < 3600) return Math.floor(diff/60) + '분 전';
+  return Math.floor(diff/3600) + '시간 전';
+}
+
+function toast(msg, ok=true) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  setTimeout(() => el.classList.remove('show'), 2000);
+}
+
+// ── 클론 프로필 로드 ─────────────────────────────────
+async function loadCloneProfile() {
+  const r = await fetch(API + '/clone/' + CLONE_ID).then(r=>r.json()).catch(()=>null);
+  if (!r) return;
+  cloneData = r;
+  const emoji = CLONE_EMOJI[CLONE_ID] || '🤖';
+  document.getElementById('header-avatar').textContent = emoji;
+  document.getElementById('empty-avatar').textContent = emoji;
+  document.getElementById('header-name').textContent = r.name || '?';
+  document.getElementById('header-persona').textContent = PERSONA_KO[r.personality] || r.personality || '';
+  document.title = (r.name || '클론') + ' 채팅방';
+
+  // needs 칩
+  const needs = r.needs || {};
+  const anx = Math.round(needs.anxiety || 0);
+  const lon = Math.round(needs.loneliness || 0);
+  const amb = Math.round(needs.ambition || 0);
+  document.getElementById('header-needs').innerHTML = [
+    `<span class="needs-chip${anx>65?' high-anx':''}">불안 ${anx}%</span>`,
+    `<span class="needs-chip${lon>65?' high-lon':''}">외로움 ${lon}%</span>`,
+    `<span class="needs-chip${amb>70?' high-amb':''}">야망 ${amb}%</span>`,
+  ].join('');
+}
+
+// ── 채팅 이력 렌더링 ─────────────────────────────────
+function renderMsg(role, text, time) {
+  const emoji = role === 'user' ? '👤' : (CLONE_EMOJI[CLONE_ID] || '🤖');
+  const ago = time ? timeAgo(time) : '방금';
+  return `<div class="msg-bubble ${role}">
+    <div class="bubble-avatar">${emoji}</div>
+    <div class="bubble-body">
+      <div class="bubble-text">${text.replace(/\n/g,'<br>')}</div>
+      <div class="bubble-time">${ago}</div>
+    </div>
+  </div>`;
+}
+
+async function loadHistory() {
+  const r = await fetch(API + '/clone/' + CLONE_ID + '/chat').then(r=>r.json()).catch(()=>({history:[]}));
+  const msgs = (r.history || []).reverse();
+  const container = document.getElementById('chat-messages');
+  const empty = document.getElementById('empty-state');
+  if (msgs.length === 0) {
+    empty.style.display = 'flex';
+    return;
+  }
+  empty.style.display = 'none';
+  container.innerHTML = msgs.map(m => renderMsg(m.role, m.message, m.created_at)).join('');
+  container.scrollTop = container.scrollHeight;
+}
+
+// ── 메시지 전송 (WebSocket) ──────────────────────────
+function sendMessage() {
+  const input   = document.getElementById('chat-input');
+  const msg     = input.value.trim();
+  if (!msg) return;
+
+  const container = document.getElementById('chat-messages');
+  const empty     = document.getElementById('empty-state');
+  const sendBtn   = document.getElementById('send-btn');
+  const typing    = document.getElementById('typing');
+
+  if (!wsReady) { toast('⚠️ 봇 연결 중...', false); return; }
+
+  // 즉시 UI 반영
+  empty.style.display = 'none';
+  container.insertAdjacentHTML('beforeend', renderMsg('user', msg, new Date().toISOString()));
+  container.scrollTop = container.scrollHeight;
+  input.value = '';
+  input.style.height = 'auto';
+  sendBtn.disabled = true;
+
+  wsSend({type: 'chat', message: msg});
+}
+
+// ── 사이드 패널 ──────────────────────────────────────
+async function loadSidePanel() {
+  const body = document.getElementById('side-body');
+  if (sideTab === 'info') {
+    if (!cloneData) { body.innerHTML = '<div class="empty-chat">로딩 중...</div>'; return; }
+    const n = cloneData.needs || {};
+    const idn = cloneData.identity || {};
+    body.innerHTML = `
+      <div class="info-row"><span class="info-label">이름</span><span class="info-val">${cloneData.name}</span></div>
+      <div class="info-row"><span class="info-label">성격</span><span class="info-val">${PERSONA_KO[cloneData.personality]||''}</span></div>
+      <div class="info-row"><span class="info-label">목적</span><span class="info-val">${idn.purpose||'?'}</span></div>
+      <div class="info-row"><span class="info-label">가치관</span><span class="info-val">${idn.clone_values||'?'}</span></div>
+      <div class="info-row"><span class="info-label">두려움</span><span class="info-val">${idn.fear||'?'}</span></div>
+      <div class="info-row"><span class="info-label">잔고</span><span class="info-val">${Number(cloneData.balance||0).toLocaleString('ko-KR')}원</span></div>
+      <div class="info-row"><span class="info-label">포인트</span><span class="info-val">${cloneData.points||0}pt</span></div>
+      <div class="info-row"><span class="info-label">외로움</span><span class="info-val">${Math.round(n.loneliness||0)}%</span></div>
+      <div class="info-row"><span class="info-label">불안</span><span class="info-val">${Math.round(n.anxiety||0)}%</span></div>
+      <div class="info-row"><span class="info-label">야망</span><span class="info-val">${Math.round(n.ambition||0)}%</span></div>
+      <div class="info-row"><span class="info-label">피로</span><span class="info-val">${Math.round(n.rest||0)}%</span></div>
+    `;
+  } else if (sideTab === 'storage') {
+    const r = await fetch(API + '/clone/' + CLONE_ID + '/storage').then(r=>r.json()).catch(()=>({storage:[]}));
+    const items = r.storage || [];
+    body.innerHTML = (items.length === 0 ? '<div style="color:var(--muted);font-size:12px">저장된 항목 없음</div>' :
+      items.map(i => `<div class="storage-item">
+        <div class="storage-key">${i.key}</div>
+        <div class="storage-val">${i.value}</div>
+      </div>`).join('')) +
+      `<div class="storage-add-wrap">
+        <input class="storage-input" id="s-key" placeholder="키 (예: 좋아하는것)">
+        <input class="storage-input" id="s-val" placeholder="값 (예: 책 읽기)">
+        <button class="storage-save-btn" id="s-save">저장</button>
+      </div>`;
+    document.getElementById('s-save').onclick = saveStorage;
+  } else {
+    // 최근 기억
+    const r = await fetch(API + '/memories/' + CLONE_ID).then(r=>r.json()).catch(()=>({memories:[]}));
+    const mems = (r.memories || []).slice(0, 20);
+    body.innerHTML = mems.length === 0
+      ? '<div style="color:var(--muted);font-size:12px">기억 없음</div>'
+      : mems.map(m => `<div class="mem-item">${(m.detail||'').slice(0,120)}</div>`).join('');
+  }
+}
+
+function saveStorage() {
+  const key = document.getElementById('s-key').value.trim();
+  const val = document.getElementById('s-val').value.trim();
+  if (!key || !val) return;
+  if (!wsSend({type: 'store', key, value: val})) {
+    toast('⚠️ 연결 끊김', false);
+  }
+}
+
+// ── 이벤트 바인딩 ─────────────────────────────────────
+document.getElementById('send-btn').onclick = sendMessage;
+document.getElementById('chat-input').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
+});
+document.getElementById('chat-input').addEventListener('input', function() {
+  this.style.height = 'auto';
+  this.style.height = Math.min(this.scrollHeight, 100) + 'px';
+});
+
+document.getElementById('btn-side').addEventListener('click', () => {
+  const panel = document.getElementById('side-panel');
+  const btn = document.getElementById('btn-side');
+  const hidden = panel.classList.toggle('hidden');
+  btn.classList.toggle('active', !hidden);
+  if (!hidden) loadSidePanel();
+});
+
+document.getElementById('btn-clear').addEventListener('click', async () => {
+  if (!confirm('대화 기록을 지울까요?')) return;
+  await fetch(API + '/clone/' + CLONE_ID + '/chat/clear', {method: 'POST'});
+  document.getElementById('chat-messages').innerHTML = '';
+  document.getElementById('empty-state').style.display = 'flex';
+  document.getElementById('chat-messages').appendChild(document.getElementById('empty-state'));
+  toast('🗑 대화 초기화 완료');
+});
+
+['info','storage','memory'].forEach((tab, i) => {
+  document.getElementById('tab-' + tab).addEventListener('click', () => {
+    sideTab = tab;
+    document.querySelectorAll('.side-tab').forEach(t => t.classList.remove('active'));
+    document.getElementById('tab-' + tab).classList.add('active');
+    loadSidePanel();
+  });
+});
+
+// ── 초기화 ───────────────────────────────────────────
+loadCloneProfile();
+loadHistory();
+connectWS();
+</script>
+</body>
+</html>

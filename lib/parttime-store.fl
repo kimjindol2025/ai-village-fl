@@ -1,80 +1,217 @@
-;; parttime-store.fl — 알바 시스템
-;; 잔고 < 10만원 + ambition dominant → 알바 실행
-;; 성격별 알바 종류, 시급 다름
+;; parttime-store.fl — 알바 공고/지원/채용 시스템 v2
+;; 편의점 2명 + 쇼핑몰 2명 = 최대 4명 동시 취업
+;; 공고 → 자동 지원 → 채용(선착순) → 20틱 근무(=8시간) → 급여
 
-(defn pt-ensure-table [db]
-  (db_create db "CREATE TABLE IF NOT EXISTS parttime_log (
+;; ── 알바 종류 ────────────────────────────────────────────
+(define PT-CVS  {"id" "cvs"  "name" "편의점 알바" "max" 2 "pay" 77000 "shift" 20 "icon" "🏪"})
+(define PT-MALL {"id" "mall" "name" "쇼핑몰 알바" "max" 2 "pay" 80000 "shift" 20 "icon" "🛍️"})
+(define PT-JOB-LIST ["cvs" "mall"])
+
+;; 구직 임계값 (히스테리시스)
+;; SEEK: 이 미만이면 절박해서 구직 시작
+;; QUIT: 이 이상이면 여유생겨서 더 안 지원
+(define PT-SEEK-THRESHOLD  100000)   ;; 10만원 미만 → 절박
+(define PT-QUIT-THRESHOLD  500000)   ;; 50만원 이상 → "이 정도면 됐다"
+
+(defn pt-job [job-id]
+  (cond (= job-id "cvs") PT-CVS (= job-id "mall") PT-MALL PT-CVS))
+
+;; ── 테이블 ──────────────────────────────────────────────
+(defn pt-ensure-tables [db]
+  ;; 현재 근무 중
+  (db_create db "CREATE TABLE IF NOT EXISTS pt_workers (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    clone_id     INTEGER NOT NULL UNIQUE,
+    job_id       TEXT NOT NULL,
+    hired_tick   INTEGER DEFAULT 0,
+    ticks_worked INTEGER DEFAULT 0
+  )")
+  ;; 지원서 대기열
+  (db_create db "CREATE TABLE IF NOT EXISTS pt_applications (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     clone_id   INTEGER NOT NULL,
-    job_name   TEXT NOT NULL,
-    pay        INTEGER NOT NULL,
-    hours      REAL NOT NULL,
-    created_at TEXT NOT NULL
+    job_id     TEXT NOT NULL,
+    applied_at TEXT NOT NULL,
+    status     TEXT DEFAULT 'pending'
+  )")
+  ;; 완료 이력
+  (db_create db "CREATE TABLE IF NOT EXISTS pt_history (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    clone_id  INTEGER NOT NULL,
+    job_id    TEXT NOT NULL,
+    pay       INTEGER NOT NULL,
+    done_at   TEXT NOT NULL
   )"))
 
-;; 성격별 알바 종류 + 시급 (30분 단위, 한 틱 = 1회 알바)
-(defn pt-job [personality]
-  (cond
-    (= personality "COMMUNICATOR") {"name" "카페 알바"    "pay" 60000 "hours" 4.0 "desc" "손님 응대"}
-    (= personality "CREATOR")      {"name" "프리랜서 디자인" "pay" 80000 "hours" 3.0 "desc" "단기 작업"}
-    (= personality "LEADER")       {"name" "팀장 대행"    "pay" 90000 "hours" 5.0 "desc" "현장 관리"}
-    (= personality "EXPLORER")     {"name" "배달 알바"    "pay" 70000 "hours" 3.5 "desc" "이동 배달"}
-    (= personality "RESEARCHER")   {"name" "과외 알바"    "pay" 75000 "hours" 2.0 "desc" "학생 지도"}
-    (= personality "ANALYZER")     {"name" "데이터 입력"  "pay" 55000 "hours" 4.0 "desc" "엑셀 정리"}
-    (= personality "GUARDIAN")     {"name" "야간 경비"    "pay" 65000 "hours" 8.0 "desc" "시설 관리"}
-    (= personality "INTEGRATOR")   {"name" "행사 스태프"  "pay" 60000 "hours" 6.0 "desc" "행사 보조"}
-    {"name" "편의점 알바" "pay" 50000 "hours" 4.0 "desc" "야간 근무"}))
+;; ── 현황 조회 ────────────────────────────────────────────
+(defn pt-worker-count [db job-id]
+  (let [rows (db_query db "SELECT COUNT(*) as c FROM pt_workers WHERE job_id=?" [job-id])]
+    (* 1 (get (nth rows 0) "c"))))
 
-;; 알바 발동 조건: 잔고 < 100,000 AND ambition > 30
-(defn pt-should-work? [balance ambition]
-  (and (< balance 100000) (> ambition 30.0)))
+(defn pt-is-working? [db clone-id]
+  (> (length (db_query db "SELECT id FROM pt_workers WHERE clone_id=?" [clone-id])) 0))
 
-;; 알바 실행 (1회 = 한 타임)
-(defn pt-do-job [db clone-id cname personality balance ambition]
-  (let [job   (pt-job personality)
+(defn pt-has-applied? [db clone-id job-id]
+  (> (length (db_query db
+    "SELECT id FROM pt_applications WHERE clone_id=? AND job_id=? AND status='pending'"
+    [clone-id job-id])) 0))
+
+(defn pt-slot-open? [db job-id]
+  (< (pt-worker-count db job-id) (* 1 (get (pt-job job-id) "max"))))
+
+;; ── 알바 공고 ────────────────────────────────────────────
+(defn pt-post-opening [db job-id]
+  (let [job   (pt-job job-id)
         jname (get job "name")
-        pay   (* 1 (get job "pay"))
-        hrs   (* 1.0 (get job "hours"))
-        desc  (get job "desc")
-        ;; 잔고 낮을수록 더 긴박하게 (절박 보너스 없음, 현실적)
-        urgency (cond
-                  (<= balance 0)      "🆘 파산상태"
-                  (< balance 10000)   "😰 절박"
-                  (< balance 50000)   "😟 위험"
-                  "😐 경계")]
+        icon  (get job "icon")
+        max   (* 1 (get job "max"))
+        left  (- max (pt-worker-count db job-id))]
     (do
-      (db_exec db "UPDATE clones SET balance = balance + ? WHERE id=?" [pay clone-id])
-      (db_insert db "parttime_log" {
-        "clone_id"  clone-id
-        "job_name"  jname
-        "pay"       pay
-        "hours"     hrs
-        "created_at" (now_iso)
+      (news-add db "job-opening"
+        (str icon " [알바 공고] " jname " " left "명 모집!")
+        (str "잔고 10만원 미만 • 8시간 교대 • 시급 9,620원 기준")
+        nil nil)
+      (println (str "  [📋공고] " icon " " jname " " left "자리 오픈!")))))
+
+;; ── 지원 ────────────────────────────────────────────────
+(defn pt-apply [db clone-id cname job-id]
+  (if (pt-has-applied? db clone-id job-id)
+    nil  ;; 이미 지원함
+    (do
+      (db_insert db "pt_applications" {
+        "clone_id"   clone-id
+        "job_id"     job-id
+        "applied_at" (now_iso)
+        "status"     "pending"
       })
-      ;; needs 변화: anxiety 감소(생산적), fun 감소(지루함), ambition 소폭 충족
-      (needs-satisfy db clone-id "anxiety"  10.0)
-      (needs-satisfy db clone-id "ambition"  5.0)
-      (needs-raise   db clone-id "fun"      -8.0)   ;; 재미없는 일
-      (needs-raise   db clone-id "rest"     15.0)   ;; 피로 증가
-      ;; SNS: 알바 시작 알림 (40% 확률 — 다 올리진 않음)
-      (if (< (rand-int 100) 40)
-        (msg-send db clone-id nil "sns" nil
-          (str "💼 " cname " " urgency " " jname " 나왔다. " pay "원 벌었다."))
-        nil)
-      (println (str "  [💼알바] " cname " " urgency " " jname " +" pay "원 (" hrs "h, " desc ")"))
-      pay)))
+      (println (str "  [📝지원] " cname " → " (get (pt-job job-id) "name"))))))
 
-;; 통계
-(defn pt-stats [db]
-  (db_query db
-    "SELECT c.name, COUNT(*) shifts, SUM(p.pay) total_earned,
-            GROUP_CONCAT(DISTINCT p.job_name) jobs
-     FROM parttime_log p JOIN clones c ON p.clone_id=c.id
-     GROUP BY p.clone_id ORDER BY total_earned DESC" []))
+;; ── 채용 (선착순) ─────────────────────────────────────────
+(defn pt-hire-one [db job-id cur-tick]
+  (if (pt-slot-open? db job-id)
+    (let [applicants (db_query db
+          "SELECT a.clone_id, c.name FROM pt_applications a
+           JOIN clones c ON c.id=a.clone_id
+           WHERE a.job_id=? AND a.status='pending'
+           ORDER BY a.id ASC LIMIT 1" [job-id])]
+      (if (> (length applicants) 0)
+        (let [row   (nth applicants 0)
+              cid   (* 1 (get row "clone_id"))
+              cname (get row "name")
+              jname (get (pt-job job-id) "name")]
+          (do
+            (db_exec db "INSERT OR IGNORE INTO pt_workers(clone_id,job_id,hired_tick,ticks_worked)
+                         VALUES(?,?,?,0)" [cid job-id cur-tick])
+            (db_exec db "UPDATE pt_applications SET status='hired'
+                         WHERE clone_id=? AND job_id=? AND status='pending'" [cid job-id])
+            (msg-send db cid cid "phone" "채용 알림"
+              (str "✅ " jname " 채용됐습니다! 8시간 교대 시작."))
+            (println (str "  [✅채용] " cname " → " jname))))
+        nil))
+    nil))
 
-(defn pt-today-logs [db]
-  (db_query db
-    "SELECT p.*, c.name clone_name, c.personality
-     FROM parttime_log p JOIN clones c ON p.clone_id=c.id
-     WHERE p.created_at > datetime('now', '-24 hours')
-     ORDER BY p.created_at DESC" []))
+(defn pt-hire-tick [db cur-tick]
+  (map (fn [jid] (pt-hire-one db jid cur-tick)) PT-JOB-LIST))
+
+;; ── 근무 틱 ─────────────────────────────────────────────
+(defn pt-work-one [db worker]
+  (let [cid    (* 1 (get worker "clone_id"))
+        cname  (get worker "clone_name")
+        job-id (get worker "job_id")
+        worked (* 1 (get worker "ticks_worked"))
+        job    (pt-job job-id)
+        jname  (get job "name")
+        icon   (get job "icon")
+        pay    (* 1 (get job "pay"))
+        limit  (* 1 (get job "shift"))]
+    (do
+      (db_exec db "UPDATE pt_workers SET ticks_worked = ticks_worked + 1 WHERE clone_id=?" [cid])
+      (needs-raise   db cid "rest"    1.5)   ;; 피로 누적
+      (needs-satisfy db cid "anxiety" 2.0)   ;; 일하니 불안 소폭 감소
+      ;; 교대 완료
+      (if (>= (+ worked 1) limit)
+        (do
+          (db_exec db "UPDATE clones SET balance = balance + ? WHERE id=?" [pay cid])
+          (db_insert db "pt_history" {"clone_id" cid "job_id" job-id "pay" pay "done_at" (now_iso)})
+          (db_exec db "DELETE FROM pt_workers WHERE clone_id=?" [cid])
+          (needs-satisfy db cid "ambition" 15.0)
+          (needs-satisfy db cid "anxiety"  12.0)
+          (needs-raise   db cid "fun"       -5.0)
+          (msg-send db cid nil "sns" nil
+            (str icon " " cname " 8시간 알바 끝! " jname " +" pay "원 받았다."))
+          (println (str "  [💰급여] " cname " " jname " 8h 완료 +" pay "원")))
+        (if (= (% (+ worked 1) 5) 0)
+          (println (str "  [⏱근무] " cname " " jname " " (+ worked 1) "/" limit "h"))
+          nil)))))
+
+(defn pt-work-tick [db]
+  (let [workers (db_query db
+        "SELECT w.clone_id, w.job_id, w.ticks_worked, c.name clone_name
+         FROM pt_workers w JOIN clones c ON c.id=w.clone_id" [])]
+    (map (fn [w] (pt-work-one db w)) workers)))
+
+;; 빈 자리 있는 첫 번째 job-id 반환 (filter 중첩 회피)
+(defn pt-first-open [db]
+  (let [cvs-open  (if (pt-slot-open? db "cvs")  "cvs"  nil)
+        mall-open (if (pt-slot-open? db "mall") "mall" nil)]
+    (cond
+      (not (= cvs-open nil))  "cvs"
+      (not (= mall-open nil)) "mall"
+      nil)))
+
+;; ── 자동 지원 (needs 기반) ────────────────────────────────
+(defn pt-auto-apply [db clones]
+  (map (fn [clone]
+    (let [cid   (* 1 (get clone "id"))
+          cname (get clone "name")
+          bal   (* 1.0 (get clone "balance"))]
+      (if (and (not (pt-is-working? db cid)) (< bal PT-QUIT-THRESHOLD))
+        (let [needs-row (needs-get db cid)
+              ambi (if (= needs-row nil) 0.0 (* 1.0 (get needs-row "ambition")))]
+          (if (> ambi 25.0)
+            (let [open-job (pt-first-open db)]
+              (if (= open-job nil)
+                nil
+                (pt-apply db cid cname open-job)))
+            nil))
+        nil)))
+  clones))
+
+;; ── 통합 틱 ─────────────────────────────────────────────
+(defn pt-tick [db clones cur-tick]
+  (do
+    (pt-ensure-tables db)
+    ;; 1. 빈 자리 공고 (10% 확률 — 매 틱 도배 방지)
+    (map (fn [jid]
+      (if (and (pt-slot-open? db jid) (< (rand-int 100) 10))
+        (pt-post-opening db jid)
+        nil))
+      PT-JOB-LIST)
+    ;; 2. 잔고 낮은 클론 자동 지원
+    (pt-auto-apply db clones)
+    ;; 3. 지원자 채용
+    (pt-hire-tick db cur-tick)
+    ;; 4. 근무 처리 + 급여
+    (pt-work-tick db)))
+
+;; ── API ─────────────────────────────────────────────────
+(defn pt-status [db]
+  {"workers"      (db_query db
+    "SELECT w.clone_id, w.job_id, w.ticks_worked, c.name,
+            ROUND(w.ticks_worked * 100.0 / 20, 0) pct
+     FROM pt_workers w JOIN clones c ON c.id=w.clone_id" [])
+   "queue"        (db_query db
+    "SELECT a.clone_id, a.job_id, a.applied_at, c.name
+     FROM pt_applications a JOIN clones c ON c.id=a.clone_id
+     WHERE a.status='pending' ORDER BY a.id" [])
+   "history"      (db_query db
+    "SELECT h.clone_id, h.job_id, h.pay, c.name, h.done_at
+     FROM pt_history h JOIN clones c ON c.id=h.clone_id
+     ORDER BY h.id DESC LIMIT 30" [])
+   "slots"        (map (fn [jid]
+      {"job_id" jid
+       "name"   (get (pt-job jid) "name")
+       "filled" (pt-worker-count db jid)
+       "max"    (get (pt-job jid) "max")
+       "open"   (if (pt-slot-open? db jid) 1 0)})
+     PT-JOB-LIST)})

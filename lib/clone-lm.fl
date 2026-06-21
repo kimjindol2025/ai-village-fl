@@ -1,0 +1,163 @@
+;; clone-lm.fl — 클론 자체 언어 모델 (Trigram Markov Chain)
+;; ⚠️ FL 함정: DB 객체를 파라미터로 전달 시 오동작 → DB 글로벌 직접 사용
+;; (이 파일은 server.fl이 load한 후에만 동작; DB 글로벌 선언 필요)
+
+;; ── 테이블 ─────────────────────────────────────────────
+(defn lm-ensure-table [db]
+  (db_create db "CREATE TABLE IF NOT EXISTS clone_lm (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    clone_id INTEGER NOT NULL,
+    w1       TEXT NOT NULL,
+    w2       TEXT NOT NULL,
+    w3       TEXT NOT NULL,
+    count    INTEGER DEFAULT 1,
+    UNIQUE(clone_id, w1, w2, w3)
+  )")
+  (db_create db "CREATE INDEX IF NOT EXISTS idx_clm_lookup
+    ON clone_lm(clone_id, w1, w2)"))
+
+;; ── 토크나이즈 ─────────────────────────────────────────
+;; 공백/줄바꿈 기준 어절 분리
+;; ⚠️ regex_split (deprecated) → regex-split 사용
+(defn lm-tokens [text]
+  (if (= text nil) []
+    (filter (fn [$t] (and (not (= $t nil)) (> (length $t) 0)))
+      (regex-split text "\\s+"))))
+
+;; ── trigram INSERT OR UPDATE (ON CONFLICT DO UPDATE 한 줄) ──
+;; ⚠️ DB 글로벌 직접 사용 (파라미터 전달 시 FL 오동작)
+;; ⚠️ defn body do 함정 회피: 단일 db_exec 호출
+(defn lm-insert-tri [cid w1 w2 w3]
+  ;; ⚠️ JS null vs FL nil 차이: (= jsnull nil) = false
+  ;; (length jsnull) > 0 이므로 toks에 포함됨 → str 체크로 방어
+  (if (or (= w1 nil) (= w2 nil) (= w3 nil)
+          (> (length w1) 50) (> (length w2) 50) (> (length w3) 50))
+    nil
+    (db_exec DB
+      "INSERT INTO clone_lm(clone_id,w1,w2,w3,count) VALUES(?,?,?,?,1) ON CONFLICT(clone_id,w1,w2,w3) DO UPDATE SET count=count+1"
+      [cid w1 w2 w3])))
+
+;; ── 재귀 trigram 추출 ───────────────────────────────────
+(defn lm-tri-loop [cid tokens i n]
+  (if (>= i (- n 2))
+    nil
+    (do
+      (lm-insert-tri cid
+        (nth tokens i)
+        (nth tokens (+ i 1))
+        (nth tokens (+ i 2)))
+      (lm-tri-loop cid tokens (+ i 1) n))))
+
+(defn lm-learn-tokens [cid tokens]
+  (let [n (length tokens)]
+    (if (< n 1) nil
+      (do
+        ;; 시작 컨텍스트
+        (lm-insert-tri cid "__S__" "__S__" (nth tokens 0))
+        (if (>= n 2)
+          (lm-insert-tri cid "__S__" (nth tokens 0) (nth tokens 1))
+          nil)
+        ;; 중간 trigrams
+        (lm-tri-loop cid tokens 0 n)
+        ;; 종료 컨텍스트
+        (if (>= n 2)
+          (lm-insert-tri cid (nth tokens (- n 2)) (nth tokens (- n 1)) "__E__")
+          nil)
+        (lm-insert-tri cid (nth tokens (- n 1)) "__E__" "__E__")))))
+
+;; ── 증분 학습 (새 메시지만) ────────────────────────────
+(defn lm-last-id [cid]
+  (let [key  (str "lm_last_" cid)
+        rows (db_query DB
+               "SELECT CAST(value AS INTEGER) as v FROM village_config WHERE key=?"
+               [key])]
+    (if (> (length rows) 0) (* 1 (get (nth rows 0) "v")) 0)))
+
+(defn lm-save-last-id [cid mid]
+  (db_exec DB
+    "INSERT OR REPLACE INTO village_config(key,value) VALUES(?,?)"
+    [(str "lm_last_" cid) (str mid)]))
+
+;; ⚠️ FL v11 파라미터 전달 함정: db_query 배열을 defn 파라미터로 넘기면 length=0
+;; 해결: map 인라인으로 처리
+(defn lm-learn-new [cid]
+  ;; 틱마다 20개만 — 이벤트 루프 블록 방지
+  (let [last-id (lm-last-id cid)
+        msgs    (db_query DB
+                  "SELECT id, body FROM messages
+                   WHERE from_id=? AND id > ?
+                   ORDER BY id LIMIT 5"
+                  [cid last-id])]
+    (if (= (length msgs) 0)
+      nil
+      (do
+        (map (fn [$msg]
+          ;; ⚠️ FL v11 서버 버그: let [x (if cond (fn) default)] → fn 반환값 손실
+          ;; 해결: if 내에서 직접 lm-learn-tokens 호출
+          (let [body (get $msg "body")]
+            (if (and (not (= body nil)) (> (length body) 2))
+              (lm-learn-tokens cid (lm-tokens body))
+              nil)))
+        msgs)
+        (let [last-msg (nth msgs (- (length msgs) 1))]
+          (lm-save-last-id cid (* 1 (get last-msg "id"))))))))
+
+;; ── 다음 토큰 샘플링 (count 가중치) ────────────────────
+(defn lm-next-token [cid w1 w2]
+  (let [rows (db_query DB
+               "SELECT w3, count FROM clone_lm
+                WHERE clone_id=? AND w1=? AND w2=?
+                ORDER BY count*RANDOM() DESC LIMIT 1"
+               [cid w1 w2])]
+    (if (= (length rows) 0) "__E__"
+      (get (nth rows 0) "w3"))))
+
+;; ── 문장 생성 재귀 ─────────────────────────────────────
+(defn lm-gen-loop [cid w1 w2 acc max-len]
+  (if (or (= w2 "__E__") (>= (length acc) max-len))
+    acc
+    (let [w3 (lm-next-token cid w1 w2)]
+      (if (or (= w3 "__E__") (= w3 nil))
+        acc
+        (lm-gen-loop cid w2 w3 (append acc w3) max-len)))))
+
+;; ── 생성 진입점 ────────────────────────────────────────
+;; 반환: 문장 string or nil (데이터 부족)
+;; ⚠️ FL v11 서버 버그: let [x (if cond fn default)] → fn 반환값 손실
+;; 해결: if 분기에서 직접 fn 호출
+(defn lm-generate-inner [cid w0 w1]
+  (let [rest (lm-gen-loop cid w0 w1 [] 12)
+        all  (concat [w0 w1] rest)]
+    (if (= (length all) 0) nil
+      (str-join " " all))))
+
+(defn lm-generate [cid]
+  (let [cnt-rows (db_query DB
+                   "SELECT COUNT(*) as c FROM clone_lm WHERE clone_id=?"
+                   [cid])
+        cnt (* 1 (get (nth cnt-rows 0) "c"))]
+    (if (< cnt 30) nil
+      (let [w0 (lm-next-token cid "__S__" "__S__")]
+        (if (or (= w0 "__E__") (= w0 nil)) nil
+          (let [w1 (lm-next-token cid "__S__" w0)]
+            (if (or (= w1 "__E__") (= w1 nil))
+              w0
+              (lm-generate-inner cid w0 w1))))))))
+
+;; ── 틱마다 증분 학습 ────────────────────────────────────
+(defn lm-tick [clones]
+  (map (fn [$c]
+    (let [cid (* 1 (get $c "id"))]
+      (try
+        (lm-learn-new cid)
+        (catch $e (println (str "[LM오류] cid=" cid " " $e))))))
+  clones))
+
+;; ── API: 클론 LM 통계 ───────────────────────────────────
+(defn lm-stats []
+  (db_query DB
+    "SELECT c.name, COUNT(l.id) trigrams,
+            SUM(l.count) total_weight
+     FROM clone_lm l JOIN clones c ON c.id=l.clone_id
+     GROUP BY l.clone_id ORDER BY trigrams DESC"
+    []))

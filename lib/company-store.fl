@@ -122,23 +122,25 @@
                 co-row  (nth (filter (fn [c] (= (get c "id") co-id)) COMPANIES) 0)
                 co-name (if (= co-row nil) "?" (get co-row "name"))]
             (do
-              (db_insert db "company_members" {
-                "clone_id"           cid
-                "company_id"         co-id
-                "rank_level"         rank-lv
-                "rank_name"          rname
-                "monthly_pay"        pay
-                "performance"        60
-                "days_worked"        0
-                "attitude_score"     70
-                "today_status"       "none"
-                "checkin_tick"       0
-                "checkout_tick"      0
-                "consecutive_absent" 0
-                "is_fired"           0
-                "joined_at"          (now_iso)
-                "last_pay_tick"      0
-              })
+              (try
+                (db_insert db "company_members" {
+                  "clone_id"           cid
+                  "company_id"         co-id
+                  "rank_level"         rank-lv
+                  "rank_name"          rname
+                  "monthly_pay"        pay
+                  "performance"        60
+                  "days_worked"        0
+                  "attitude_score"     70
+                  "today_status"       "none"
+                  "checkin_tick"       0
+                  "checkout_tick"      0
+                  "consecutive_absent" 0
+                  "is_fired"           0
+                  "joined_at"          (now_iso)
+                  "last_pay_tick"      0
+                })
+                (catch $e nil))
               (db_exec db "UPDATE companies SET headcount=headcount+1 WHERE id=?" [co-id])
               (db_insert db "clone_memories" {
                 "clone_id"   cid  "event_type" "company-join"
