@@ -63,7 +63,8 @@
 
 ;; ── 단어 선택 + 점수 계산 ─────────────────────────────────────
 
-;; Stage 22(사회성어휘) 졸업 단어 우선 사용, 부족하면 랜덤으로 채움
+;; Stage 22(사회성어휘) 졸업 단어 우선 사용, 부족하면 weight×random으로 채움
+;; weight가 높을수록 더 자주 선택됨 (반응 기반 학습 결과 반영)
 (defn vocab-pick [db clone-id n]
   (let [mastered (db_query db
           "SELECT cv.word, cv.sentiment, cv.weight
@@ -74,7 +75,7 @@
                JOIN school_curriculum sc ON sl.curriculum_id = sc.id
                WHERE sl.clone_id = ? AND sl.graduated = 1 AND sc.stage = 22
              )
-           ORDER BY RANDOM() LIMIT ?"
+           ORDER BY (cv.weight * ABS(RANDOM())) DESC LIMIT ?"
           [clone-id clone-id n])
         cnt (length mastered)]
     (if (>= cnt n)
@@ -83,7 +84,7 @@
             extra (db_query db
               "SELECT word, sentiment, weight FROM clone_vocab
                WHERE clone_id = ?
-               ORDER BY RANDOM() LIMIT ?" [clone-id need])]
+               ORDER BY (weight * ABS(RANDOM())) DESC LIMIT ?" [clone-id need])]
         (concat mastered extra)))))
 
 (defn vocab-score [words]

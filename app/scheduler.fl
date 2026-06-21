@@ -19,6 +19,8 @@
 (load "../lib/cheer-store.fl")
 (load "../lib/lang-learn.fl")
 (load "../lib/food-store.fl")
+(load "../lib/convenience-store.fl")
+(load "../lib/parttime-store.fl")
 
 ;; ── 학교 단어 사용 마킹 + N-gram 학습 ──────────────
 (defn mark-words-used [db clone-id words]
@@ -209,37 +211,44 @@
                       (mark-words-used db cid words)
                       (println (str "  [불안→SNS] " cname " " action " +" pts "pt 어휘" vtxt))))
 
-                ;; ── 야망 → 공격적 활동 ───────────────────
+                ;; ── 야망 → 잔고 낮으면 알바 / 여유있으면 경쟁 ──
                 (= dominant "ambition")
-                  (let [cfg     (behavior-config persona)
-                        mult    (* 1 (get cfg "point-mult"))
-                        pts     (action-points "share" mult)
-                        top-row (db_query db "SELECT id, name, points FROM clones ORDER BY points DESC LIMIT 1" [])
-                        top     (if (> (length top-row) 0) (nth top-row 0) nil)]
+                  (if (pt-should-work? balance amb)
+                    ;; 잔고 10만원 미만 → 알바
                     (do
-                      (clone-add-points db cid pts)
-                      (db_insert db "sns_logs"
-                        {"clone_id" cid "action" "share"
-                         "points_earned" pts "created_at" (now_iso)})
-                      (fatigue-add db cid (fatigue-action-cost persona "sns"))
-                      (if (and (not (= top nil)) (not (= cid (get top "id"))))
-                        (do
-                          (msg-send db cid nil "sns" nil
-                            (str "🔥 " cname " " points "pt! "
-                                 (get top "name") "(" (get top "points") "pt) 따라잡는 중!"))
-                          (memory-add db cid (get top "id") "rival" -3 "라이벌 의식")
-                          ;; LEADER 목적: 1등에게 직접 도전장 이메일
-                          (if (= persona "LEADER")
-                            (do
-                              (msg-send db cid (get top "id") "email"
-                                "도전장"
-                                (str cname "(" points "pt): 나는 반드시 "
-                                     (get top "name") "(" (get top "points") "pt)를 이길 것이다."))
-                              (println (str "  [🏆도전] " cname " → " (get top "name") " 직접 이메일")))
-                            nil))
-                        nil)
-                      (needs-satisfy db cid "ambition" 22.0)
-                      (println (str "  [야망→도전] " cname " 공유+" pts "pt"))))
+                      (pt-ensure-table db)
+                      (pt-do-job db cid cname persona balance amb))
+                    ;; 잔고 충분 → 기존 경쟁적 SNS 활동
+                    (let [cfg     (behavior-config persona)
+                          mult    (* 1 (get cfg "point-mult"))
+                          pts     (action-points "share" mult)
+                          top-row (db_query db "SELECT id, name, points FROM clones ORDER BY points DESC LIMIT 1" [])
+                          top     (if (> (length top-row) 0) (nth top-row 0) nil)]
+                      (do
+                        (clone-add-points db cid pts)
+                        (db_insert db "sns_logs"
+                          {"clone_id" cid "action" "share"
+                           "points_earned" pts "created_at" (now_iso)})
+                        (fatigue-add db cid (fatigue-action-cost persona "sns"))
+                        (if (and (not (= top nil)) (not (= cid (get top "id"))))
+                          (do
+                            (if (< (rand-int 100) 30)
+                              (msg-send db cid nil "sns" nil
+                                (str "🔥 " cname " " points "pt! "
+                                     (get top "name") "(" (get top "points") "pt) 따라잡는 중!"))
+                              nil)
+                            (memory-add db cid (get top "id") "rival" -3 "라이벌 의식")
+                            (if (= persona "LEADER")
+                              (do
+                                (msg-send db cid (get top "id") "email"
+                                  "도전장"
+                                  (str cname "(" points "pt): 나는 반드시 "
+                                       (get top "name") "(" (get top "points") "pt)를 이길 것이다."))
+                                (println (str "  [🏆도전] " cname " → " (get top "name") " 직접 이메일")))
+                              nil))
+                          nil)
+                        (needs-satisfy db cid "ambition" 22.0)
+                        (println (str "  [야망→도전] " cname " 공유+" pts "pt")))))
 
                 ;; ── 호기심 → 모르는 사람에게 이메일 ───────
                 (= dominant "curiosity")
@@ -359,6 +368,9 @@
       ;; 식사 틱 (끼니 체크 + 강제 식사)
       (food-ensure-tables db)
       (food-tick db clones)
+      ;; 편의점 틱 (needs 기반 자율 구매)
+      (cvs-ensure-tables db)
+      (cvs-tick db clones (food-today (food-tick-count db)))
       (map (fn [clone]
         (let [cid     (get clone "id")
               persona (get clone "personality")

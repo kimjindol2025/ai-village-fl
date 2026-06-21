@@ -46,8 +46,8 @@
 (defn food-meal-of [tick-count]
   (let [pos (% tick-count VILLAGE-DAY)]
     (cond
-      (< pos 100) "breakfast"
-      (< pos 200) "lunch"
+      (< pos 30) "breakfast"   ;; 틱 0~29
+      (< pos 60) "lunch"       ;; 틱 30~59
       "dinner")))
 
 (defn food-meal-label [meal]
@@ -68,7 +68,7 @@
   (cond
     (< balance 5000)                    "cheap"   ;; 잔고 거의 없음 → 무조건 저렴
     (< balance 30000)                   "cheap"   ;; 한 끼 고급 못 낼 정도면 저렴
-    (= personality "GUARDIAN")          "cheap"   ;; 절약형
+    (= personality "GUARDIAN")          "standard" ;; 절약형이지만 돈 있으면 보통은 먹음
     (= personality "RESEARCHER")        "cheap"   ;; 검소형
     (= personality "ANALYZER")          "standard"
     (= personality "INTEGRATOR")        "standard"
@@ -136,9 +136,17 @@
         persona  (get clone "personality")
         balance  (* 1.0 (get clone "balance"))
         needs    (db_query db "SELECT hunger FROM clone_needs WHERE clone_id=?" [cid])
-        hunger   (if (> (length needs) 0) (* 1.0 (get (nth needs 0) "hunger")) 0.0)]
+        hunger   (if (> (length needs) 0) (* 1.0 (get (nth needs 0) "hunger")) 0.0)
+        tick-day (food-today tick-count)
+        meal     (food-meal-of tick-count)
+        ;; 오늘 같은 끼니 이미 먹었는지 확인 (중복 방지)
+        ate-today (db_query db
+          "SELECT COUNT(*) as cnt FROM food_log WHERE clone_id=? AND tick_day=? AND meal_type=?"
+          [cid tick-day meal])]
     (if (< hunger EAT-THRESHOLD)
       nil  ;; 아직 배 안 고픔 → 패스
+      (if (> (get (nth ate-today 0) "cnt") 0)
+        nil  ;; 이미 이 끼니 먹음 → 패스
       ;; 잔고 0 → 무료 급식 (hunger 10%만)
       (if (<= balance 0)
         (food-welfare db cid cname tick-count)
@@ -172,14 +180,99 @@
                 (println (str "  [🍜식사] " cname " " (food-meal-label meal) ": " real-menu
                               " " real-price "원 (" sat "틱분, 잔고부족 하향 😞)")))
               (println (str "  [🍽️식사] " cname " " (food-meal-label meal) ": " real-menu
-                            " " real-price "원 (" sat "틱 포만)")))))))))
+                            " " real-price "원 (" sat "틱 포만)"))))))))))
+
+;; ── 식당 이름 (tier + meal 조합) ────────────────────────
+(defn food-place [tier meal]
+  (cond
+    (= tier "premium")
+      (cond (= meal "breakfast") "클라우드 브런치 카페"
+            (= meal "lunch")     "더 파인 레스토랑"
+            "오마카세 나이트")
+    (= tier "standard")
+      (cond (= meal "breakfast") "동네 분식집"
+            (= meal "lunch")     "직장인 백반집"
+            "삼겹살 한 판")
+    ;; cheap
+      (cond (= meal "breakfast") "편의점 (GS25)"
+            (= meal "lunch")     "컵라면 코너"
+            "야식 편의점")))
+
+;; ── 식당 미팅 처리 ────────────────────────────────────────
+;; 같은 끼니 + 같은 tier로 먹은 클론들 → 같은 식당에서 만남
+(defn food-meeting-tick [db tick-count clones-map]
+  (let [tc   tick-count
+        day  (food-today tc)
+        meal (food-meal-of tc)
+        ;; 오늘 같은 끼니를 먹은 클론들
+        rows (db_query db
+          "SELECT f.clone_id, f.price, f.menu_name, c.personality, c.name
+           FROM food_log f JOIN clones c ON f.clone_id=c.id
+           WHERE f.tick_day=? AND f.meal_type=?"
+          [day meal])]
+    ;; tier별로 그룹핑: price → 같은 식당
+    (let [premium  (filter (fn [r] (= (get r "price") 50000)) rows)
+          standard (filter (fn [r] (= (get r "price") 15000)) rows)
+          cheap    (filter (fn [r] (= (get r "price") 5000))  rows)
+          welfare  (filter (fn [r] (= (get r "price") 0))     rows)]
+      (do
+        (food-process-group db premium  "premium"  meal)
+        (food-process-group db standard "standard" meal)
+        (food-process-group db cheap    "cheap"    meal)
+        (food-process-group db welfare  "welfare"  meal)))))
+
+(defn food-process-group [db group tier meal]
+  (if (< (length group) 2)
+    nil  ;; 혼자 먹음 → 미팅 없음
+    (let [place (food-place tier meal)]
+      (do
+        (println (str "  [🤝식당미팅] " place " — " (length group) "명 만남"))
+        ;; 모든 쌍에 대해 관계 + 기억 처리
+        (map (fn [a]
+          (map (fn [b]
+            (if (= (get a "clone_id") (get b "clone_id"))
+              nil
+              (let [aid   (get a "clone_id")
+                    bid   (get b "clone_id")
+                    aname (get a "name")
+                    bname (get b "name")
+                    apersona (get a "personality")
+                    delta (cond (= tier "premium")  4.0
+                                (= tier "standard") 2.0
+                                (= tier "welfare")  1.0
+                                1.0)
+                    already (nth (db_query db
+                      "SELECT COUNT(*) as cnt FROM clone_memories
+                       WHERE clone_id=? AND target_id=?
+                         AND event_type='meal-together'
+                         AND detail LIKE ?"
+                      [aid bid (str "%" (food-meal-label meal) "%")]) 0)]
+                (if (> (get already "cnt") 0)
+                  nil
+                  (do
+                    ;; 양방향 관계 업데이트
+                    (relation-update db aid bid delta apersona)
+                    (relation-update db bid aid delta (get b "personality"))
+                    ;; 양방향 기억
+                    (memory-add db aid bid "meal-together" delta
+                      (str place "에서 " (food-meal-label meal) " 함께 먹음 (" (get a "menu_name") ")"))
+                    (memory-add db bid aid "meal-together" delta
+                      (str place "에서 " (food-meal-label meal) " 함께 먹음 (" (get b "menu_name") ")"))
+                    ;; 외로움 소폭 감소
+                    (needs-satisfy db aid "loneliness" 5.0)
+                    (needs-satisfy db bid "loneliness" 5.0)
+                    (println (str "    💞 " aname " ↔ " bname " 친밀도 +" delta)))))))
+          group))
+        group)))))
 
 ;; ── 전체 클론 식사 틱 ──────────────────────────────────────
 (defn food-tick [db clones]
   (let [tc (food-tick-count db)]
     (do
       (food-tick-inc db)
-      (map (fn [clone] (food-eat-one db clone tc)) clones))))
+      (map (fn [clone] (food-eat-one db clone tc)) clones)
+      ;; 식사 후 미팅 처리 (같은 식당에서 만난 클론들)
+      (food-meeting-tick db tc {}))))
 
 ;; ── API: 오늘 식사 기록 ────────────────────────────────────
 (defn food-today-logs [db]

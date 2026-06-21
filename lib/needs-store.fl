@@ -166,20 +166,27 @@
     (= personality "GUARDIAN")     0.2
     0.4))
 
-;; ── 성격별 불안 변화율 ────────────────────────────────────
-;; 균형 기준 1000 (이전 200은 너무 낮아 항상 포화)
-(defn anx-delta [personality balance]
-  (let [threshold (cond
-                    (= personality "GUARDIAN")     400.0  ;; 안전형 — 여유 생기면 빠르게 안정
-                    (= personality "INTEGRATOR")   600.0
-                    (= personality "ANALYZER")     700.0
-                    (= personality "RESEARCHER")   800.0
-                    (= personality "LEADER")       500.0
-                    (= personality "CREATOR")      700.0
-                    (= personality "EXPLORER")     600.0
-                    (= personality "COMMUNICATOR") 400.0
-                    600.0)]
-    (if (< balance threshold) 3.0 -3.0)))
+;; ── 잔고 압박 곡선 ────────────────────────────────────────
+;; 100만있다가 줄어들기 시작 → 불안/야망이 단계별로 반응
+(defn anx-from-balance [balance]
+  (cond
+    (<= balance 0)        8.0   ;; 파산 — 생존 위기
+    (< balance 10000)     5.0   ;; 1만원 미만 — 절박
+    (< balance 50000)     3.0   ;; 5만원 미만 — 알바 생각
+    (< balance 100000)    1.5   ;; 10만원 미만 — 경계
+    (< balance 500000)    0.5   ;; 50만원 미만 — 슬슬 신경
+    (< balance 1000000)  -1.0   ;; 100만원 미만 — 안정
+    -4.0))                      ;; 100만원 이상 — 여유
+
+(defn amb-from-balance [balance]
+  ;; 잔고가 낮을수록 알바/돈벌기 욕구 상승
+  (cond
+    (<= balance 0)        6.0
+    (< balance 10000)     4.0
+    (< balance 50000)     3.0
+    (< balance 100000)    2.0
+    (< balance 500000)    0.5
+    0.0))
 
 ;; ── 성격별 야망 변화율 ────────────────────────────────────
 ;; 상위권(rank*2 > total)이어도 누적 속도 완만하게, 감소도 충분히
@@ -234,36 +241,43 @@
         amb    (if (= needs nil) 30.0 (* 1.0 (get needs "ambition")))
         cur    (if (= needs nil) 40.0 (* 1.0 (get needs "curiosity")))
         rst    (if (= needs nil)  0.0 (* 1.0 (get needs "rest")))
-        fun    (if (= needs nil) 50.0 (* 1.0 (get needs "fun")))
-        hgr    (if (= needs nil)  0.0 (* 1.0 (get needs "hunger")))
         fat    (fatigue-get db clone-id)
         rest-delta (if (> fat 40.0)
                      (* (rest-sensitivity personality) (- fat 40.0) 0.15)
                      -3.0)
         fun-decay (cond
-                    (= personality "COMMUNICATOR") -1.5
-                    (= personality "EXPLORER")     -1.2
-                    (= personality "CREATOR")      -1.0
-                    (= personality "LEADER")       -0.8
-                    (= personality "INTEGRATOR")   -0.6
-                    (= personality "ANALYZER")     -0.5
-                    (= personality "RESEARCHER")   -0.4
-                    (= personality "GUARDIAN")     -0.3
-                    -0.6)
-        new-hunger (clamp100 (+ hgr (hunger-rate personality)))]
+                    (= personality "COMMUNICATOR") -0.5
+                    (= personality "EXPLORER")     -0.4
+                    (= personality "CREATOR")      -0.35
+                    (= personality "LEADER")       -0.3
+                    (= personality "INTEGRATOR")   -0.2
+                    (= personality "ANALYZER")     -0.2
+                    (= personality "RESEARCHER")   -0.15
+                    (= personality "GUARDIAN")     -0.1
+                    -0.2)
+        h-rate (hunger-rate personality)]
     (do
-      (db_update db "clone_needs"
-        {"loneliness" (clamp100 (+ lon (lon-rate personality)))
-         "anxiety"    (clamp100 (+ anx (anx-delta personality balance)))
-         "ambition"   (clamp100 (+ amb (amb-delta personality rank total)))
-         "curiosity"  (clamp100 (+ cur (cur-rate personality)))
-         "rest"       (clamp100 (+ rst rest-delta))
-         "fun"        (clamp100 (+ fun fun-decay))
-         "hunger"     new-hunger
-         "updated_at" (now_iso)}
-        {"clone_id" clone-id})
-      ;; 배고픔 부작용 처리
-      (hunger-side-effects db clone-id new-hunger personality))))
+      ;; 잔고 압박 곡선: 잔고가 낮을수록 anxiety↑ ambition↑
+      (let [anx-pressure (anx-from-balance balance)
+            amb-pressure (amb-from-balance balance)]
+        (db_update db "clone_needs"
+          {"loneliness" (clamp100 (+ lon (lon-rate personality)))
+           "anxiety"    (clamp100 (+ anx anx-pressure))
+           "ambition"   (clamp100 (+ amb (amb-delta personality rank total) amb-pressure))
+           "curiosity"  (clamp100 (+ cur (cur-rate personality)))
+           "rest"       (clamp100 (+ rst rest-delta))
+           "updated_at" (now_iso)}
+          {"clone_id" clone-id}))
+      ;; hunger/fun — SQL 원자 증감 (food-tick이 중간에 바꿔도 안전)
+      (db_exec db
+        "UPDATE clone_needs SET
+           hunger = MIN(100.0, MAX(0.0, hunger + ?)),
+           fun    = MIN(100.0, MAX(0.0, fun + ?))
+         WHERE clone_id=?"
+        [h-rate fun-decay clone-id])
+      ;; 배고픔 부작용 처리 (최신값으로 재조회)
+      (let [cur-hgr (* 1.0 (get (nth (db_query db "SELECT hunger FROM clone_needs WHERE clone_id=?" [clone-id]) 0) "hunger"))]
+        (hunger-side-effects db clone-id cur-hgr personality)))))
 
 ;; ── 욕구 만족 ─────────────────────────────────────────
 ;; ── 욕구 증가 (이벤트 기반) ───────────────────────────

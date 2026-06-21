@@ -17,16 +17,19 @@
     (db_create db "CREATE INDEX IF NOT EXISTS idx_msg_from ON messages(from_id, channel, created_at DESC)")))
 
 (defn msg-send [db from-id to-id channel subject body]
-  (db_insert db "messages" {
-    "from_id"    from-id
-    "to_id"      to-id
-    "channel"    channel
-    "subject"    subject
-    "body"       body
-    "read_flag"  0
-    "replied"    0
-    "created_at" (now_iso)
-  }))
+  ;; SNS는 to-id nil 허용, 그 외는 자기발송 차단
+  (if (and (not (= to-id nil)) (= from-id to-id))
+    (println (str "  [자기발송차단] from=" from-id " ch=" channel))
+    (db_insert db "messages" {
+      "from_id"    from-id
+      "to_id"      to-id
+      "channel"    channel
+      "subject"    subject
+      "body"       body
+      "read_flag"  0
+      "replied"    0
+      "created_at" (now_iso)
+    })))
 
 (defn msg-inbox [db clone-id channel limit]
   (db_query db

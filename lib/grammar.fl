@@ -289,15 +289,15 @@
     "RECEIVED_SOCIAL"
     (let [t (str-lower text)]
       (cond
-        (or (str-includes? t "고마워") (str-includes? t "감사") (str-includes? t "덕분"))
+        (or (str_includes t "고마워") (str_includes t "감사") (str_includes t "덕분"))
           "RECEIVED_THANKS"
-        (or (str-includes? t "잘했") (str-includes? t "대단") (str-includes? t "훌륭") (str-includes? t "멋"))
+        (or (str_includes t "잘했") (str_includes t "대단") (str_includes t "훌륭") (str_includes t "멋"))
           "RECEIVED_PRAISE"
-        (or (str-includes? t "힘들") (str-includes? t "오류") (str-includes? t "문제") (str-includes? t "실패") (str-includes? t "걱정"))
+        (or (str_includes t "힘들") (str_includes t "오류") (str_includes t "문제") (str_includes t "실패") (str_includes t "걱정"))
           "RECEIVED_WORRY"
-        (or (str-includes? t "완료") (str-includes? t "했어") (str-includes? t "결과") (str-includes? t "보고"))
+        (or (str_includes t "완료") (str_includes t "했어") (str_includes t "결과") (str_includes t "보고"))
           "RECEIVED_UPDATE"
-        (or (str-includes? t "?") (str-includes? t "어때") (str-includes? t "뭐야") (str-includes? t "어떻게") (str-includes? t "했나"))
+        (or (str_includes t "?") (str_includes t "어때") (str_includes t "뭐야") (str_includes t "어떻게") (str_includes t "했나"))
           "QUESTION"
         true "RECEIVED_SOCIAL"))))
 

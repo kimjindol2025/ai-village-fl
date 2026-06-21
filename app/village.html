@@ -17,11 +17,12 @@
     --red: #f87171;
     --yellow: #facc15;
     --orange: #fb923c;
+    --cyan: #22d3ee;
+    --pink: #f472b6;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { background: var(--bg); color: var(--text); font-family: 'Pretendard', 'Apple SD Gothic Neo', sans-serif; }
 
-  /* 헤더 */
   header {
     background: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%);
     padding: 60px 24px 40px;
@@ -47,13 +48,10 @@
   .live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); animation: pulse 1.5s infinite; }
   @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.3} }
 
-  /* 레이아웃 */
-  .wrap { max-width: 1100px; margin: 0 auto; padding: 40px 24px; }
+  .wrap { max-width: 1200px; margin: 0 auto; padding: 40px 24px; }
   .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
-  .grid3 { display: grid; grid-template-columns: repeat(3,1fr); gap: 16px; }
-  @media(max-width:768px) { .grid2,.grid3 { grid-template-columns: 1fr; } }
+  @media(max-width:768px) { .grid2 { grid-template-columns: 1fr; } }
 
-  /* 섹션 */
   .section { margin-bottom: 40px; }
   .section-title {
     font-size: 0.75rem; font-weight: 700; letter-spacing: 2px;
@@ -62,7 +60,6 @@
   }
   .section-title::after { content:''; flex:1; height:1px; background:var(--border); }
 
-  /* 카드 */
   .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 20px; }
   .card:hover { border-color: var(--accent); transition: border-color 0.2s; }
 
@@ -70,47 +67,88 @@
   .clone-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px,1fr)); gap: 12px; }
   .clone-card {
     background: var(--surface2); border: 1px solid var(--border);
-    border-radius: 10px; padding: 16px; cursor: pointer;
-    transition: all 0.2s;
+    border-radius: 10px; padding: 16px; cursor: pointer; transition: all 0.2s;
   }
   .clone-card:hover { border-color: var(--accent); transform: translateY(-2px); }
-  .clone-name { font-weight: 700; font-size: 0.95rem; margin-bottom: 4px; }
-  .clone-type { font-size: 0.7rem; color: var(--muted); margin-bottom: 12px; }
+  .clone-name { font-weight: 700; font-size: 0.95rem; margin-bottom: 2px; display: flex; align-items: center; justify-content: space-between; }
+  .clone-type { font-size: 0.7rem; color: var(--muted); margin-bottom: 8px; }
   .bar-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
   .bar-label { font-size: 0.65rem; color: var(--muted); width: 28px; }
   .bar-bg { flex: 1; height: 4px; background: var(--border); border-radius: 2px; }
   .bar-fill { height: 100%; border-radius: 2px; transition: width 0.5s; }
   .bar-val { font-size: 0.65rem; color: var(--muted); width: 24px; text-align: right; }
 
+  /* vocab 배지 */
+  .vocab-badge { font-size: 0.6rem; font-weight: 700; padding: 2px 6px; border-radius: 6px; letter-spacing: 0.5px; }
+  .vb-0  { background: rgba(112,112,160,0.2); color: var(--muted); }
+  .vb-10 { background: rgba(250,204,21,0.15); color: var(--yellow); }
+  .vb-11 { background: rgba(34,211,238,0.15); color: var(--cyan); }
+  .vb-12 { background: rgba(244,114,182,0.15); color: var(--pink); }
+  .vb-20 { background: rgba(74,222,128,0.15); color: var(--green); }
+
+  /* 의도 배지 */
+  .intent-badge { font-size: 0.6rem; font-weight: 700; padding: 2px 7px; border-radius: 6px; margin-top: 4px; display: inline-block; }
+  .ib-THANKS  { background: rgba(74,222,128,0.15); color: var(--green); }
+  .ib-SOCIAL  { background: rgba(124,111,247,0.2); color: var(--accent); }
+  .ib-ANXIETY { background: rgba(251,146,60,0.2); color: var(--orange); }
+  .ib-WORK    { background: rgba(34,211,238,0.15); color: var(--cyan); }
+
+  /* 언어 단계 분포 */
+  .lv-summary { display: grid; grid-template-columns: repeat(5,1fr); gap: 8px; }
+  @media(max-width:600px){ .lv-summary { grid-template-columns: repeat(3,1fr); } }
+  .lv-box { background: var(--surface2); border-radius: 8px; padding: 12px 8px; text-align: center; border: 1px solid var(--border); }
+  .lv-box.lv-active { border-color: var(--accent); }
+  .lv-count { font-size: 1.5rem; font-weight: 800; }
+  .lv-name  { font-size: 0.65rem; color: var(--muted); margin-top: 4px; }
+
+  /* 언어 능력 상세 카드 */
+  .lang-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px,1fr)); gap: 14px; }
+  .lang-card { background: var(--surface2); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+  .lang-card-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+  .lang-name { font-weight: 700; font-size: 0.9rem; }
+
+  /* 언어 단계 계단 */
+  .ladder { display: flex; margin: 8px 0 10px; }
+  .ladder-step { flex: 1; text-align: center; padding: 4px 2px; font-size: 0.6rem; font-weight: 700; border-top: 3px solid var(--border); color: #404060; transition: all 0.3s; }
+  .ladder-step.active { border-top-color: var(--accent); color: var(--text); }
+  .ladder-step.done   { border-top-color: var(--green); color: var(--green); }
+
+  /* social_function pills */
+  .fn-pills { display: flex; flex-wrap: wrap; gap: 4px; }
+  .fn-pill { font-size: 0.6rem; padding: 2px 7px; border-radius: 10px; background: rgba(124,111,247,0.12); color: var(--accent); border: 1px solid rgba(124,111,247,0.25); }
+  .fn-pill-0 { background: rgba(112,112,160,0.08); color: #404060; border-color: #222230; }
+  .fn-pill-hi { background: rgba(74,222,128,0.12); color: var(--green); border-color: rgba(74,222,128,0.3); }
+
+  /* 학습중 단어 */
+  .active-words { margin-top: 10px; }
+  .active-word-item { display: flex; align-items: center; gap: 6px; font-size: 0.75rem; padding: 3px 0; border-bottom: 1px solid var(--border); }
+  .active-word-item:last-child { border-bottom: none; }
+  .aw-content { font-weight: 600; min-width: 50px; }
+  .aw-fn { font-size: 0.6rem; color: var(--muted); }
+  .mastery-bar { flex: 1; height: 3px; background: var(--border); border-radius: 2px; }
+  .mastery-fill { height: 100%; border-radius: 2px; background: var(--accent); }
+
+  /* 최근 졸업 스트림 */
+  .grad-stream { display: flex; flex-direction: column; gap: 6px; }
+  .grad-item { display: flex; align-items: center; gap: 10px; padding: 7px 10px; background: var(--surface2); border-radius: 8px; font-size: 0.8rem; }
+  .grad-word { font-weight: 700; }
+  .grad-fn { font-size: 0.65rem; color: var(--muted); }
+  .grad-who { font-size: 0.7rem; color: var(--accent); margin-left: auto; }
+
   /* 뉴스 */
-  .news-item {
-    display: flex; gap: 12px; padding: 12px 0;
-    border-bottom: 1px solid var(--border);
-  }
+  .news-item { display: flex; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--border); }
   .news-item:last-child { border-bottom: none; }
   .news-icon { font-size: 1.2rem; flex-shrink: 0; }
   .news-text { font-size: 0.85rem; line-height: 1.5; }
   .news-time { font-size: 0.7rem; color: var(--muted); margin-top: 2px; }
 
   /* 연재 목록 */
-  .blog-list { display: flex; flex-direction: column; gap: 0; }
-  .blog-item {
-    display: flex; align-items: center; gap: 12px;
-    padding: 12px 0; border-bottom: 1px solid var(--border);
-    text-decoration: none; color: var(--text);
-    transition: color 0.15s;
-  }
+  .blog-list { display: flex; flex-direction: column; }
+  .blog-item { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--border); text-decoration: none; color: var(--text); transition: color 0.15s; }
   .blog-item:hover { color: var(--accent); }
-  .blog-num {
-    font-size: 0.7rem; color: var(--muted); font-weight: 700;
-    width: 28px; flex-shrink: 0; font-variant-numeric: tabular-nums;
-  }
+  .blog-num { font-size: 0.7rem; color: var(--muted); font-weight: 700; width: 28px; flex-shrink: 0; font-variant-numeric: tabular-nums; }
   .blog-title { font-size: 0.9rem; }
-  .blog-tag {
-    margin-left: auto; font-size: 0.65rem; padding: 2px 8px;
-    border-radius: 10px; background: rgba(124,111,247,0.15);
-    color: var(--accent); white-space: nowrap;
-  }
+  .blog-tag { margin-left: auto; font-size: 0.65rem; padding: 2px 8px; border-radius: 10px; background: rgba(124,111,247,0.15); color: var(--accent); white-space: nowrap; }
 
   /* 통계 */
   .stat-grid { display: grid; grid-template-columns: repeat(4,1fr); gap: 12px; }
@@ -119,7 +157,7 @@
   .stat-val { font-size: 1.8rem; font-weight: 800; color: var(--accent); }
   .stat-label { font-size: 0.7rem; color: var(--muted); margin-top: 4px; }
 
-  /* 관계 리더보드 */
+  /* 관계 */
   .rel-row { display: flex; align-items: center; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--border); }
   .rel-row:last-child { border-bottom: none; }
   .rel-names { font-size: 0.85rem; }
@@ -127,16 +165,42 @@
   .pos { color: var(--green); }
   .neg { color: var(--red); }
 
-  /* 틱 카운터 */
-  .tick-bar {
-    background: var(--surface); border: 1px solid var(--border);
-    border-radius: 8px; padding: 10px 16px;
-    display: flex; align-items: center; justify-content: space-between;
-    margin-bottom: 24px; font-size: 0.8rem; color: var(--muted);
-  }
+  /* 틱 */
+  .tick-bar { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 10px 16px; display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px; font-size: 0.8rem; color: var(--muted); }
   .tick-num { font-size: 1.1rem; font-weight: 800; color: var(--text); }
 
   footer { text-align: center; padding: 40px; color: var(--muted); font-size: 0.8rem; border-top: 1px solid var(--border); }
+
+  /* 학습효과 분석 */
+  .school-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+  .school-table th { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--border); color: var(--muted); font-weight: 600; font-size: 0.7rem; }
+  .school-table td { padding: 8px 10px; border-bottom: 1px solid rgba(255,255,255,0.04); }
+  .school-table tr:last-child td { border-bottom: none; }
+  .stage-badge { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 0.65rem; font-weight: 700; }
+  .stage-32 { background: rgba(250,204,21,0.2); color: #fbbf24; }
+  .stage-20 { background: rgba(74,222,128,0.15); color: var(--green); }
+  .stage-12 { background: rgba(124,111,247,0.15); color: var(--accent); }
+  .stage-other { background: rgba(112,112,160,0.1); color: var(--muted); }
+  .mastery-mini { display: inline-block; width: 60px; height: 4px; background: var(--border); border-radius: 2px; vertical-align: middle; }
+  .mastery-mini-fill { height: 100%; border-radius: 2px; background: var(--accent); }
+  .fn-tag { display: inline-block; padding: 1px 6px; border-radius: 8px; font-size: 0.6rem; margin: 1px; }
+  .fn-tag-school { background: rgba(74,222,128,0.1); color: var(--green); border: 1px solid rgba(74,222,128,0.2); }
+  .fn-tag-exam { background: rgba(124,111,247,0.1); color: var(--accent); border: 1px solid rgba(124,111,247,0.2); }
+  .school-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media(max-width:700px){ .school-grid2 { grid-template-columns: 1fr; } }
+  .school-sub-title { font-size: 0.72rem; color: var(--muted); font-weight: 600; margin-bottom: 10px; text-transform: uppercase; letter-spacing: 0.05em; }
+  .grad-word-item { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid rgba(255,255,255,0.04); font-size: 0.78rem; }
+  .grad-word-item:last-child { border-bottom: none; }
+  .gw-content { font-weight: 600; flex: 1; }
+  .gw-fn { font-size: 0.6rem; color: var(--muted); }
+  .gw-who { font-size: 0.65rem; color: var(--accent); }
+  .exam-row { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px solid rgba(255,255,255,0.04); font-size: 0.78rem; }
+  .exam-row:last-child { border-bottom: none; }
+  .exam-pass { color: var(--green); font-weight: 700; }
+  .exam-fail { color: var(--red); font-weight: 700; }
+  .fn-dist-row { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 0.75rem; }
+  .fn-dist-bar-wrap { flex: 1; height: 5px; background: var(--border); border-radius: 3px; }
+  .fn-dist-bar { height: 100%; border-radius: 3px; background: var(--accent); }
 </style>
 </head>
 <body>
@@ -167,10 +231,55 @@
     </div>
   </div>
 
+  <!-- 언어 단계 분포 -->
+  <div class="section">
+    <div class="section-title">언어 능력 단계 분포</div>
+    <div class="lv-summary">
+      <div class="lv-box"><div class="lv-count" id="lv-count-0" style="color:var(--muted)">—</div><div class="lv-name">무 (Lv0)</div></div>
+      <div class="lv-box"><div class="lv-count" id="lv-count-10" style="color:var(--yellow)">—</div><div class="lv-name">글자 (Lv10)</div></div>
+      <div class="lv-box"><div class="lv-count" id="lv-count-11" style="color:var(--cyan)">—</div><div class="lv-name">단어 (Lv11)</div></div>
+      <div class="lv-box"><div class="lv-count" id="lv-count-12" style="color:var(--pink)">—</div><div class="lv-name">감정+단어 (Lv12)</div></div>
+      <div class="lv-box lv-active"><div class="lv-count" id="lv-count-20" style="color:var(--green)">—</div><div class="lv-name">완성 문장 (Lv20)</div></div>
+    </div>
+  </div>
+
   <!-- 클론들 -->
   <div class="section">
     <div class="section-title">클론 현황</div>
     <div class="clone-grid" id="clone-grid">로딩 중...</div>
+  </div>
+
+  <!-- 언어 능력 상세 -->
+  <div class="section">
+    <div class="section-title">언어 시스템 — 클론별 어휘 현황</div>
+    <div class="lang-grid" id="lang-grid">로딩 중...</div>
+  </div>
+
+  <!-- 최근 졸업 단어 스트림 -->
+  <div class="section">
+    <div class="section-title">최근 졸업 단어</div>
+    <div class="card" id="grad-stream">로딩 중...</div>
+  </div>
+
+  <!-- 학습효과 분석 -->
+  <div class="section">
+    <div class="section-title">학습효과 분석</div>
+    <div class="card" style="margin-bottom:16px">
+      <div class="school-sub-title">클론별 학교 진도</div>
+      <table class="school-table" id="school-summary"><tbody><tr><td colspan="5" style="color:var(--muted)">로딩 중...</td></tr></tbody></table>
+    </div>
+    <div class="school-grid2">
+      <div class="card">
+        <div class="school-sub-title">최근 졸업 단어 (30건)</div>
+        <div id="school-recent-grads">로딩 중...</div>
+      </div>
+      <div class="card">
+        <div class="school-sub-title">사회기능별 습득 분포</div>
+        <div id="school-fn-dist">로딩 중...</div>
+        <div class="school-sub-title" style="margin-top:18px">최근 시험 기록</div>
+        <div id="school-exams">로딩 중...</div>
+      </div>
+    </div>
   </div>
 
   <div class="grid2">
@@ -198,7 +307,7 @@
   <div class="section">
     <div class="section-title">연재 목록</div>
     <div class="card">
-      <div class="blog-list" id="blog-list">
+      <div class="blog-list">
         <a class="blog-item" href="#"><span class="blog-num">00</span><span class="blog-title">실험의 계보</span><span class="blog-tag">서문</span></a>
         <a class="blog-item" href="#"><span class="blog-num">01</span><span class="blog-title">마을이 생겼다</span><span class="blog-tag">탄생</span></a>
         <a class="blog-item" href="#"><span class="blog-num">02</span><span class="blog-title">무시하기 시작했다</span><span class="blog-tag">관계</span></a>
@@ -241,6 +350,29 @@ const BAR_COLOR = {
   anxiety:'#fb923c', fatigue:'#ef4444'
 };
 
+const VOCAB_LEVEL = {
+  0:  { label:'무',        cls:'vb-0'  },
+  10: { label:'글자',      cls:'vb-10' },
+  11: { label:'단어',      cls:'vb-11' },
+  12: { label:'감정+단어', cls:'vb-12' },
+  20: { label:'완성문장',  cls:'vb-20' },
+};
+
+const INTENT_LABEL = { THANKS:'감사', SOCIAL:'사교', ANXIETY:'불안', WORK:'업무' };
+
+const FN_ORDER = [
+  'WORK_REPORT','WORK_ACTION','WORK_OBJECT','WORK_SHARE','WORK_REQUEST',
+  'THANKS','PRAISE','GREETING','SOCIAL','JOY','HELP',
+  'ANXIETY','NEGATIVE','APOLOGY','RELATION','LETTER'
+];
+const FN_KO = {
+  WORK_REPORT:'업무보고', WORK_ACTION:'업무동사', WORK_OBJECT:'업무명사',
+  WORK_SHARE:'업무공유', WORK_REQUEST:'업무요청',
+  THANKS:'감사', PRAISE:'칭찬', GREETING:'인사', SOCIAL:'사교',
+  JOY:'기쁨', HELP:'도움', ANXIETY:'불안', NEGATIVE:'부정',
+  APOLOGY:'사과', RELATION:'관계', LETTER:'글자'
+};
+
 async function j(path) {
   const r = await fetch(API + path);
   return r.json();
@@ -263,53 +395,151 @@ function timeAgo(iso) {
   return Math.floor(d/86400) + '일 전';
 }
 
+function vocabBadge(lv) {
+  const v = VOCAB_LEVEL[lv] || VOCAB_LEVEL[0];
+  return `<span class="vocab-badge ${v.cls}">${v.label}</span>`;
+}
+
+function intentBadge(intent) {
+  return `<span class="intent-badge ib-${intent}">${INTENT_LABEL[intent]||intent}</span>`;
+}
+
+function ladderHtml(lv) {
+  const steps = [{lvl:10,name:'글자'},{lvl:11,name:'단어'},{lvl:12,name:'감정'},{lvl:20,name:'문장'}];
+  return '<div class="ladder">' + steps.map(s => {
+    const cls = lv >= s.lvl ? (lv === s.lvl ? 'active' : 'done') : '';
+    return `<div class="ladder-step ${cls}">${s.name}</div>`;
+  }).join('') + '</div>';
+}
+
+async function loadLang() {
+  try {
+    const d = await j('/lang-status');
+    const clones = d.clones || [];
+
+    // 언어 단계 분포 카운트
+    const lvCounts = {0:0, 10:0, 11:0, 12:0, 20:0};
+    clones.forEach(c => {
+      const lv = c.vocab_level || 0;
+      const bucket = [20,12,11,10].find(v => lv >= v) || 0;
+      lvCounts[bucket] = (lvCounts[bucket]||0) + 1;
+    });
+    Object.keys(lvCounts).forEach(lv => {
+      const el = document.getElementById('lv-count-' + lv);
+      if (el) el.textContent = lvCounts[lv];
+    });
+
+    // 언어 상세 카드
+    const langGrid = document.getElementById('lang-grid');
+    langGrid.innerHTML = clones.map(c => {
+      const lv = c.vocab_level || 0;
+      const counts = c.counts || {};
+      const intent = c.intent || 'WORK';
+      const icon = PERSONA[c.personality] || '🤖';
+      const name = (c.name||'').replace('클론_','');
+
+      const pills = FN_ORDER.map(fn => {
+        const cnt = counts[fn] || 0;
+        const cls = cnt >= 10 ? 'fn-pill fn-pill-hi' : (cnt > 0 ? 'fn-pill' : 'fn-pill fn-pill-0');
+        return `<span class="${cls}">${FN_KO[fn]||fn} ${cnt}</span>`;
+      }).join('');
+
+      const active = c.active || [];
+      const activeHtml = active.length
+        ? `<div class="active-words">
+            <div style="font-size:0.6rem;color:var(--muted);margin-bottom:4px">학습중</div>
+            ${active.map(w => {
+              const pct = Math.min(100, (w.mastery||0) * 100 / 80);
+              return `<div class="active-word-item">
+                <span class="aw-content">${w.content||''}</span>
+                <span class="aw-fn">${FN_KO[w.social_function]||''}</span>
+                <div class="mastery-bar"><div class="mastery-fill" style="width:${pct}%"></div></div>
+              </div>`;
+            }).join('')}
+          </div>` : '';
+
+      return `<div class="lang-card">
+        <div class="lang-card-header">
+          <span class="lang-name">${icon} ${name}</span>
+          <div style="display:flex;gap:4px;align-items:center">${vocabBadge(lv)}${intentBadge(intent)}</div>
+        </div>
+        ${ladderHtml(lv)}
+        <div class="fn-pills">${pills}</div>
+        ${activeHtml}
+      </div>`;
+    }).join('');
+
+    // 최근 졸업 스트림 (모든 클론 합산)
+    const allGrads = [];
+    clones.forEach(c => {
+      const name = (c.name||'').replace('클론_','');
+      (c.recent_grad||[]).forEach(g => allGrads.push({...g, clone_name: name}));
+    });
+    allGrads.sort((a,b) => (b.graduated_at||'').localeCompare(a.graduated_at||''));
+
+    const gs = document.getElementById('grad-stream');
+    gs.innerHTML = allGrads.length
+      ? `<div class="grad-stream">${allGrads.slice(0,12).map(g =>
+          `<div class="grad-item">🎓<span class="grad-word">${g.content||''}</span><span class="grad-fn">${FN_KO[g.social_function]||g.social_function||''}</span><span class="grad-who">${g.clone_name}</span></div>`
+        ).join('')}</div>`
+      : '<div style="color:var(--muted);font-size:0.85rem">졸업 기록 없음</div>';
+
+    return clones;
+  } catch(e) {
+    console.error('lang-status error', e);
+    return [];
+  }
+}
+
 async function loadAll() {
   try {
-    const [status, needs, fatigue, news, relations, config] = await Promise.all([
+    const [status, needs, fatigue, news, relations, langClones] = await Promise.all([
       j('/status'), j('/needs'), j('/fatigue-all'), j('/news'),
-      j('/relations'), j('/health')
+      j('/relations'), loadLang()
     ]);
-
-    // 틱
-    const tick = await j('/admin/stats').catch(() => null);
-    document.getElementById('tick').textContent = (await j('/admin/timescale').catch(()=>({tick:'?'}))).tick || '—';
 
     const clones = status.clones || [];
     const needsMap = {};
     (needs.needs || []).forEach(n => needsMap[n.id] = n);
     const fatMap = {};
     (fatigue.fatigue || []).forEach(f => fatMap[f.clone_id] = f.level);
+    const langMap = {};
+    langClones.forEach(c => langMap[c.id] = c);
 
-    // 통계
+    document.getElementById('s-news').textContent = (news.news||[]).length;
     document.getElementById('s-msgs').textContent =
       (await j('/feed').catch(()=>({messages:[]}))).messages?.length || '—';
 
-    // 클론 카드
+    // 클론 카드 (vocab-level + intent 배지 추가)
     const grid = document.getElementById('clone-grid');
     grid.innerHTML = clones.map(c => {
       const n = needsMap[c.id] || {};
       const fat = fatMap[c.id] || 0;
       const icon = PERSONA[c.personality] || '🤖';
+      const lc = langMap[c.id] || {};
+      const lv = lc.vocab_level || 0;
+      const intent = lc.intent || 'WORK';
       return `<div class="clone-card">
-        <div class="clone-name">${icon} ${c.name.replace('클론_','')}</div>
+        <div class="clone-name"><span>${icon} ${c.name.replace('클론_','')}</span>${vocabBadge(lv)}</div>
         <div class="clone-type">${c.personality}</div>
-        ${bar('야망', n.ambition||0, BAR_COLOR.ambition)}
-        ${bar('호기심', n.curiosity||0, BAR_COLOR.curiosity)}
-        ${bar('외로움', n.loneliness||0, BAR_COLOR.loneliness)}
-        ${bar('피로', fat, BAR_COLOR.fatigue)}
-        <div style="font-size:0.65rem;color:#7070a0;margin-top:8px">${c.points?.toLocaleString()}pt · ₩${Math.floor(c.balance||0).toLocaleString()}</div>
+        ${intentBadge(intent)}
+        <div style="margin-top:8px">
+          ${bar('야망', n.ambition||0, BAR_COLOR.ambition)}
+          ${bar('호기심', n.curiosity||0, BAR_COLOR.curiosity)}
+          ${bar('외로움', n.loneliness||0, BAR_COLOR.loneliness)}
+          ${bar('피로', fat, BAR_COLOR.fatigue)}
+        </div>
+        <div style="font-size:0.65rem;color:#7070a0;margin-top:8px">${(c.points||0).toLocaleString()}pt · ₩${Math.floor(c.balance||0).toLocaleString()}</div>
       </div>`;
     }).join('');
 
-    // 뉴스
-    const newsList = (news.news || []).slice(0, 8);
+    // 뉴스 (conflict⚡ school🎓 exam📋 job💼)
+    const newsIcons = {conflict:'⚡',school:'🎓',exam:'📋',job:'💼',report:'📰'};
+    const newsList = (news.news || []).slice(0, 12);
     document.getElementById('news-feed').innerHTML = newsList.length
       ? newsList.map(n => `<div class="news-item">
-          <div class="news-icon">${n.type==='conflict'?'⚡':n.type==='school'?'📚':n.type==='job'?'💼':'📌'}</div>
-          <div>
-            <div class="news-text">${n.headline}</div>
-            <div class="news-time">${timeAgo(n.created_at)}</div>
-          </div>
+          <div class="news-icon">${newsIcons[n.type]||'📌'}</div>
+          <div><div class="news-text">${n.headline}</div><div class="news-time">${timeAgo(n.created_at)}</div></div>
         </div>`).join('')
       : '<div style="color:var(--muted);font-size:0.85rem">아직 사건 없음</div>';
 
@@ -320,31 +550,18 @@ async function loadAll() {
       const key = [Math.min(r.clone_a,r.clone_b), Math.max(r.clone_a,r.clone_b)].join('-');
       pairs[key] = (pairs[key]||0) + r.score;
     });
-    // 이름 맵
     const nameMap = {};
     clones.forEach(c => nameMap[c.id] = c.name.replace('클론_',''));
+    const sorted = Object.entries(pairs).map(([k,v])=>({k,v})).sort((a,b)=>b.v-a.v);
 
-    const sorted = Object.entries(pairs)
-      .map(([k,v]) => ({k, v}))
-      .sort((a,b) => b.v - a.v);
-
-    const top5 = sorted.slice(0,5);
-    const bot5 = sorted.filter(x=>x.v<0).slice(-5).reverse();
-
-    document.getElementById('rel-top').innerHTML = top5.map(({k,v}) => {
+    document.getElementById('rel-top').innerHTML = sorted.slice(0,5).map(({k,v}) => {
       const [a,b] = k.split('-');
-      return `<div class="rel-row">
-        <span class="rel-names">${nameMap[a]||a} ↔ ${nameMap[b]||b}</span>
-        <span class="rel-score pos">+${Math.round(v)}</span>
-      </div>`;
+      return `<div class="rel-row"><span class="rel-names">${nameMap[a]||a} ↔ ${nameMap[b]||b}</span><span class="rel-score pos">+${Math.round(v)}</span></div>`;
     }).join('') || '<div style="color:var(--muted);font-size:0.8rem">데이터 없음</div>';
 
-    document.getElementById('rel-bot').innerHTML = bot5.map(({k,v}) => {
+    document.getElementById('rel-bot').innerHTML = sorted.filter(x=>x.v<0).slice(-5).reverse().map(({k,v}) => {
       const [a,b] = k.split('-');
-      return `<div class="rel-row">
-        <span class="rel-names">${nameMap[a]||a} ↔ ${nameMap[b]||b}</span>
-        <span class="rel-score neg">${Math.round(v)}</span>
-      </div>`;
+      return `<div class="rel-row"><span class="rel-names">${nameMap[a]||a} ↔ ${nameMap[b]||b}</span><span class="rel-score neg">${Math.round(v)}</span></div>`;
     }).join('') || '<div style="color:var(--muted);font-size:0.8rem">데이터 없음</div>';
 
     document.getElementById('tick-ts').textContent = new Date().toLocaleTimeString('ko-KR');
@@ -354,32 +571,81 @@ async function loadAll() {
   }
 }
 
-// 졸업 단어 수 + 뉴스 수
 async function loadStats() {
   try {
     const snap = await j('/observe/snapshot').catch(()=>null);
-    if (snap) {
-      document.getElementById('s-grad').textContent = snap.total_graduated || '—';
-    }
-    const news = await j('/news');
-    document.getElementById('s-news').textContent = (news.news||[]).length;
+    if (snap) document.getElementById('s-grad').textContent = snap.total_graduated || '—';
+    // /news는 loadAll → news 변수에서 이미 표시됨 (중복 호출 제거)
   } catch(e) {}
 }
 
-// 틱 카운터 직접 가져오기
 async function loadTick() {
   try {
-    const r = await fetch(API + '/admin/stats');
-    const d = await r.json();
+    const d = await (await fetch(API + '/admin/stats')).json();
     document.getElementById('tick').textContent = d.bank_tick || '—';
   } catch(e) {}
 }
 
+async function loadSchoolStats() {
+  try {
+    const d = await j('/school-stats');
+
+    // 클론별 진도 테이블
+    const FN_KO_S = {WORK_REPORT:'보고',WORK_ACTION:'행동',WORK_OBJECT:'사물',THANKS:'감사',PRAISE:'칭찬',
+      GREETING:'인사',JOY:'기쁨',ANXIETY:'불안',SOCIAL:'사교',NEGATIVE:'부정',HELP:'도움',
+      APOLOGY:'사과',LETTER:'글자',RELATION:'관계'};
+    const stageClass = s => s>=32?'stage-32':s>=20?'stage-20':s>=12?'stage-12':'stage-other';
+    document.querySelector('#school-summary tbody').innerHTML = (d.summary||[]).map(s => {
+      const avg = s.avg_mastery != null ? `<div class="mastery-mini"><div class="mastery-mini-fill" style="width:${s.avg_mastery}%"></div></div> ${s.avg_mastery}%` : '—';
+      return `<tr>
+        <td>${(s.name||'').replace('클론_','')}</td>
+        <td><span class="stage-badge ${stageClass(s.current_stage)}">Stage ${s.current_stage}</span></td>
+        <td style="color:var(--green)">${s.done}개 졸업</td>
+        <td style="color:var(--accent)">${s.near_grad}개 근접</td>
+        <td>${avg}</td>
+      </tr>`;
+    }).join('');
+
+    // 최근 졸업 단어
+    document.getElementById('school-recent-grads').innerHTML = (d.recent_grads||[]).slice(0,20).map(g =>
+      `<div class="grad-word-item">
+        <span class="gw-content">${g.content||''}</span>
+        <span class="gw-fn fn-tag fn-tag-school">${FN_KO_S[g.social_function]||g.social_function||'?'}</span>
+        <span class="gw-who">${(g.clone_name||'').replace('클론_','')}</span>
+      </div>`
+    ).join('') || '<div style="color:var(--muted)">없음</div>';
+
+    // 사회기능별 분포
+    const maxGrad = Math.max(1, ...(d.fn_dist||[]).map(r=>r.graduated||0));
+    document.getElementById('school-fn-dist').innerHTML = (d.fn_dist||[]).filter(r=>r.social_function).slice(0,12).map(r => {
+      const pct = Math.round((r.graduated||0) * 100 / maxGrad);
+      return `<div class="fn-dist-row">
+        <span style="width:60px;font-size:0.7rem">${FN_KO_S[r.social_function]||r.social_function}</span>
+        <div class="fn-dist-bar-wrap"><div class="fn-dist-bar" style="width:${pct}%"></div></div>
+        <span style="width:30px;text-align:right;font-size:0.7rem;color:var(--muted)">${r.graduated}</span>
+      </div>`;
+    }).join('') || '<div style="color:var(--muted)">없음</div>';
+
+    // 시험 기록
+    document.getElementById('school-exams').innerHTML = (d.exams||[]).slice(0,8).map(e =>
+      `<div class="exam-row">
+        <span style="flex:1">${(e.clone_name||'').replace('클론_','')}</span>
+        <span style="color:var(--muted);font-size:0.7rem">S${e.stage}</span>
+        <span class="${e.passed?'exam-pass':'exam-fail'}">${e.passed?'✅ '+e.score+'점':'❌'}</span>
+        <span style="font-size:0.65rem;color:var(--muted)">${(e.taken_at||'').slice(5,16)}</span>
+      </div>`
+    ).join('') || '<div style="color:var(--muted)">없음</div>';
+
+  } catch(e) { console.error('school-stats error', e); }
+}
+
 loadAll();
 loadStats();
+loadSchoolStats();
 loadTick();
-setInterval(loadAll, 15000);
-setInterval(loadTick, 5000);
+setInterval(loadAll, 40000);
+setInterval(loadSchoolStats, 60000);
+setInterval(loadTick, 10000);
 </script>
 </body>
 </html>

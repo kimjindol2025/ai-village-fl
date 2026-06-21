@@ -1,0 +1,112 @@
+;; lang-learn.fl — 반응 기반 어휘 자가 학습 엔진
+;;
+;; 원리:
+;;   got-reply/cheer  → 최근 사용 단어 weight ↑ (강화)
+;;   was-ignored      → 최근 사용 단어 weight ↓ (약화)
+;;   단어 연속 사용   → N-gram count ↑ (자연스러운 조합 형성)
+;;   vocab-pick       → weight × random → 효과적 단어 더 자주 선택
+
+;; ── 반응 기반 weight 조정 ─────────────────────────────
+;; got-reply / cheer → 긍정 어휘 강화
+(defn lang-reinforce [db cid amount]
+  (db_exec db
+    "UPDATE clone_vocab SET weight = MIN(weight + ?, 2.0)
+     WHERE clone_id=? AND sentiment='pos'"
+    [amount cid]))
+
+;; was-ignored / 무반응 → 긍정 어휘 서서히 약화
+(defn lang-decay [db cid amount]
+  (db_exec db
+    "UPDATE clone_vocab SET weight = MAX(weight - ?, 0.001)
+     WHERE clone_id=? AND sentiment='pos'"
+    [amount cid]))
+
+;; ── N-gram 학습 ───────────────────────────────────────
+;; words: [{word: "결과"}, {word: "공유"}, ...]
+;; 연속 단어 쌍을 school_ngram에 누적
+(defn lang-ngram-record [db cid words]
+  (let [n (length words)]
+    (if (>= n 2)
+      (let [indices (db_query db
+              "WITH RECURSIVE cnt(i) AS (
+                 SELECT 0 UNION ALL SELECT i+1 FROM cnt WHERE i < ?
+               ) SELECT i FROM cnt WHERE i < ?" [(- n 2) (- n 1)])]
+        (map (fn [row]
+          (let [i  (* 1 (get row "i"))
+                w1 (get (nth words i) "word")
+                w2 (get (nth words (+ i 1)) "word")]
+            (db_exec db
+              "INSERT INTO school_ngram(clone_id, prev_word, next_word, count, updated_at)
+               VALUES(?,?,?,1,?)
+               ON CONFLICT(clone_id, prev_word, next_word)
+               DO UPDATE SET count=MIN(count+1, 9999), updated_at=?"
+              [cid w1 w2 (now_iso) (now_iso)])))
+          indices))
+      nil)))
+
+;; N-gram 기반 다음 단어 추천 (후보에서 가장 자주 이어지는 것)
+(defn lang-ngram-next [db cid prev-word]
+  (let [rows (db_query db
+              "SELECT next_word FROM school_ngram
+               WHERE clone_id=? AND prev_word=?
+               ORDER BY count DESC LIMIT 1" [cid prev-word])]
+    (if (> (length rows) 0) (get (nth rows 0) "next_word") nil)))
+
+;; ── 틱마다: 경험 → 학습 ──────────────────────────────
+;; 최근 3개 기억 기준으로 weight 조정
+(defn lang-learn-tick [db cid]
+  (let [recent (db_query db
+          "SELECT event_type FROM clone_memories
+           WHERE clone_id=?
+           ORDER BY id DESC LIMIT 5" [cid])
+        pos (length (filter (fn [m]
+               (let [et (get m "event_type")]
+                 (or (= et "got-reply") (= et "cheer") (= et "received"))))
+             recent))
+        neg (length (filter (fn [m] (= (get m "event_type") "was-ignored")) recent))]
+    (do
+      (if (> pos 0) (lang-reinforce db cid (* 0.008 pos)) nil)
+      (if (> neg 0) (lang-decay    db cid (* 0.003 neg)) nil))))
+
+;; ── 언어 미러링 ──────────────────────────────────────
+;; 상대방의 N-gram 패턴을 호감도에 따라 내 패턴으로 흡수
+;; 호감도 높을수록 더 많이, 더 깊이 흡수
+;; → 자주 대화하는 클론끼리 언어 패턴이 수렴하는 효과
+;; delta 고정값 1~3 (count 비례 금지 — 양의 피드백 루프 방지)
+(defn lang-mirror [db cid from-id affinity]
+  (if (< affinity 100)
+    nil
+    (let [delta (if (> affinity 5000) 3
+                  (if (> affinity 1000) 2 1))
+          n     (if (> affinity 5000) 5
+                  (if (> affinity 1000) 3 2))
+          top   (db_query db
+                  "SELECT prev_word, next_word FROM school_ngram
+                   WHERE clone_id=? ORDER BY count DESC LIMIT ?" [from-id n])]
+      (map (fn [ng]
+        (let [p (get ng "prev_word")
+              q (get ng "next_word")]
+          (db_exec db
+            "INSERT INTO school_ngram(clone_id, prev_word, next_word, count, updated_at)
+             VALUES(?,?,?,?,?)
+             ON CONFLICT(clone_id, prev_word, next_word)
+             DO UPDATE SET count=MIN(count+?, 9999), updated_at=?"
+            [cid p q delta (now_iso) delta (now_iso)])))
+        top))))
+
+;; ── 어휘 다양성 지수 (0.0 ~ 1.0) ────────────────────
+;; weight 분산이 클수록 개성 있는 어휘 패턴 형성
+(defn lang-diversity [db cid]
+  (let [rows (db_query db
+              "SELECT MAX(weight) - MIN(weight) as spread
+               FROM clone_vocab WHERE clone_id=? AND sentiment='pos'" [cid])]
+    (if (> (length rows) 0)
+      (* 1.0 (get (nth rows 0) "spread"))
+      0.0)))
+
+;; ── 상위 어휘 조회 (대시보드용) ──────────────────────
+(defn lang-top-words [db cid n]
+  (db_query db
+    "SELECT word, ROUND(weight, 3) as w FROM clone_vocab
+     WHERE clone_id=? AND sentiment='pos'
+     ORDER BY weight DESC LIMIT ?" [cid n]))

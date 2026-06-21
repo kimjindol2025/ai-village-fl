@@ -1,0 +1,231 @@
+;; convenience-store.fl — 편의점 시스템 v1
+;; 클론이 needs 기반으로 자율 구매
+;; 잔고 적어도 저가 아이템으로 욕구 해소 → ambition 유지
+
+;; ── 상품 카탈로그 (10종) ─────────────────────────────────
+;; {name price effect-key effect-val description}
+(define CVS-ITEMS [
+  ;; 즉각 먹거리 (hunger 해소, 식사 대체)
+  {"id" "cup-ramen"    "name" "컵라면"          "price" 1200  "effect" "hunger"    "val" -20.0 "fun-gain" 3.0  "desc" "간편 야식"}
+  {"id" "onigiri"      "name" "삼각김밥"         "price" 1500  "effect" "hunger"    "val" -25.0 "fun-gain" 4.0  "desc" "편의점 단골"}
+  {"id" "dosirak"      "name" "편의점 도시락"     "price" 4500  "effect" "hunger"    "val" -40.0 "fun-gain" 6.0  "desc" "그나마 한 끼"}
+  ;; 기분 전환
+  {"id" "beer"         "name" "맥주 캔"          "price" 2500  "effect" "anxiety"   "val" -15.0 "fun-gain" 12.0 "desc" "퇴근 후 한 캔"}
+  {"id" "icecream"     "name" "아이스크림"        "price" 1800  "effect" "loneliness" "val" -8.0  "fun-gain" 10.0 "desc" "달달한 위로"}
+  ;; 에너지 / 집중
+  {"id" "energy-drink" "name" "에너지 드링크"     "price" 2000  "effect" "rest"      "val" -15.0 "fun-gain" 5.0  "desc" "피로 날리기"}
+  ;; 지적 욕구
+  {"id" "magazine"     "name" "잡지/만화책"       "price" 3000  "effect" "curiosity" "val" 12.0  "fun-gain" 8.0  "desc" "심심풀이 독서"}
+  ;; 건강
+  {"id" "painkiller"   "name" "두통약"           "price" 2000  "effect" "anxiety"   "val" -20.0 "fun-gain" 2.0  "desc" "불안이 두통으로"}
+  ;; 복권 — 당첨 시 보너스 (야망 연료)
+  {"id" "lottery"      "name" "복권"             "price" 1000  "effect" "ambition"  "val" 8.0   "fun-gain" 15.0 "desc" "인생 역전 꿈"}
+  ;; 비타민 — 장기 투자
+  {"id" "vitamin"      "name" "종합비타민"        "price" 4000  "effect" "ambition"  "val" 5.0   "fun-gain" 3.0  "desc" "내일을 위해"}
+])
+
+;; ── 테이블 ──────────────────────────────────────────────
+(defn cvs-ensure-tables [db]
+  (db_create db "CREATE TABLE IF NOT EXISTS cvs_log (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    clone_id   INTEGER NOT NULL,
+    item_id    TEXT NOT NULL,
+    item_name  TEXT NOT NULL,
+    price      INTEGER NOT NULL,
+    tick_day   INTEGER NOT NULL,
+    bought_at  TEXT NOT NULL
+  )")
+  (db_create db "CREATE TABLE IF NOT EXISTS cvs_lottery (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    clone_id   INTEGER NOT NULL,
+    prize      INTEGER NOT NULL,
+    tick_day   INTEGER NOT NULL,
+    won_at     TEXT NOT NULL
+  )"))
+
+;; ── 오늘 구매 횟수 (과소비 방지) ─────────────────────────
+(defn cvs-today-count [db clone-id tick-day]
+  (let [rows (db_query db
+    "SELECT COUNT(*) as cnt FROM cvs_log WHERE clone_id=? AND tick_day=?"
+    [clone-id tick-day])]
+    (* 1 (get (nth rows 0) "cnt"))))
+
+;; ── 성격별 구매 성향 ─────────────────────────────────────
+;; 어떤 needs가 낮을 때 어떤 아이템을 선호하는가
+(defn cvs-pick-item [personality needs]
+  (let [hunger  (* 1.0 (get needs "hunger"))
+        anxiety (* 1.0 (get needs "anxiety"))
+        fun     (* 1.0 (get needs "fun"))
+        rest    (* 1.0 (get needs "rest"))
+        curi    (* 1.0 (get needs "curiosity"))
+        amb     (* 1.0 (get needs "ambition"))]
+    (cond
+      ;; 배고프면 일단 먹는 거 먼저 (값싼 것)
+      (> hunger 60.0)
+        (cond
+          (= personality "GUARDIAN")  "onigiri"
+          (= personality "RESEARCHER") "cup-ramen"
+          (= personality "LEADER")    "dosirak"
+          "cup-ramen")
+      ;; 불안 높으면 → 성격별 해소법
+      (> anxiety 70.0)
+        (cond
+          (= personality "LEADER")       "beer"
+          (= personality "CREATOR")      "beer"
+          (= personality "COMMUNICATOR") "icecream"
+          (= personality "EXPLORER")     "energy-drink"
+          "painkiller")
+      ;; 즐거움 낮으면 → 기분 전환
+      (< fun 30.0)
+        (cond
+          (= personality "COMMUNICATOR") "beer"
+          (= personality "CREATOR")      "icecream"
+          (= personality "EXPLORER")     "energy-drink"
+          (= personality "RESEARCHER")   "magazine"
+          (= personality "ANALYZER")     "magazine"
+          "beer")
+      ;; 호기심 낮으면 → 잡지
+      (< curi 30.0)
+        "magazine"
+      ;; 피로 높으면 → 에너지 드링크
+      (> rest 70.0)
+        "energy-drink"
+      ;; 야망 낮으면 → 복권 or 비타민 (욕심 불태우기)
+      (< amb 30.0)
+        (cond
+          (= personality "LEADER")    "lottery"
+          (= personality "EXPLORER")  "lottery"
+          "vitamin")
+      ;; 기본: 성격별 선호
+      (= personality "GUARDIAN")    "vitamin"
+      (= personality "RESEARCHER")  "magazine"
+      (= personality "ANALYZER")    "magazine"
+      (= personality "COMMUNICATOR") "icecream"
+      (= personality "CREATOR")     "icecream"
+      "lottery")))
+
+;; ── 복권 당첨 처리 ─────────────────────────────────────
+(defn cvs-lottery-draw [db clone-id tick-day]
+  (let [roll (rand-int 100)]
+    (cond
+      ;; 1등 (1%) 100만원
+      (= roll 0)
+        (do
+          (db_exec db "UPDATE clones SET balance = balance + 1000000 WHERE id=?" [clone-id])
+          (db_insert db "cvs_lottery" {"clone_id" clone-id "prize" 1000000 "tick_day" tick-day "won_at" (now_iso)})
+          (println (str "  [🎰복권1등!!] clone:" clone-id " +1,000,000원!")))
+      ;; 2등 (5%) 5만원
+      (< roll 6)
+        (do
+          (db_exec db "UPDATE clones SET balance = balance + 50000 WHERE id=?" [clone-id])
+          (db_insert db "cvs_lottery" {"clone_id" clone-id "prize" 50000 "tick_day" tick-day "won_at" (now_iso)})
+          (println (str "  [🎉복권2등] clone:" clone-id " +50,000원")))
+      ;; 꽝 (94%) → 그래도 꿈은 꿨음 (ambition은 이미 올라감)
+      nil)))
+
+;; ── 아이템 효과 적용 ────────────────────────────────────
+(defn cvs-apply-effect [db clone-id item]
+  (let [effect  (get item "effect")
+        val     (* 1.0 (get item "val"))
+        fun-g   (* 1.0 (get item "fun-gain"))]
+    (do
+      ;; 주 효과
+      (if (< val 0.0)
+        (needs-satisfy db clone-id effect (* -1.0 val))
+        (needs-raise   db clone-id effect val))
+      ;; fun 보너스 (항상)
+      (needs-raise db clone-id "fun" fun-g))))
+
+;; ── 클론 1명 편의점 방문 ────────────────────────────────
+(defn cvs-visit-one [db clone tick-day]
+  (let [cid      (get clone "id")
+        cname    (get clone "name")
+        persona  (get clone "personality")
+        balance  (* 1.0 (get clone "balance"))
+        ;; 오늘 이미 많이 샀으면 패스 (성격별 최대 구매 횟수)
+        max-buy  (cond
+                   (= persona "COMMUNICATOR") 3
+                   (= persona "EXPLORER")     3
+                   (= persona "CREATOR")      2
+                   (= persona "GUARDIAN")     1   ;; 절약형 하루 1번만
+                   (= persona "RESEARCHER")   1
+                   2)
+        cnt-today (cvs-today-count db cid tick-day)]
+    (if (>= cnt-today max-buy)
+      nil   ;; 오늘 충분히 샀음
+      (let [needs-rows (db_query db "SELECT * FROM clone_needs WHERE clone_id=?" [cid])]
+        (if (= (length needs-rows) 0)
+          nil
+          (let [needs    (nth needs-rows 0)
+                item-id  (cvs-pick-item persona needs)
+                item     (nth (filter (fn [i] (= (get i "id") item-id)) CVS-ITEMS) 0)
+                price    (* 1 (get item "price"))]
+            (if (< balance price)
+              nil   ;; 잔고 부족 → 구매 안 함 (욕망은 남음)
+              (do
+                (db_exec db "UPDATE clones SET balance = MAX(0, balance - ?) WHERE id=?" [price cid])
+                (db_insert db "cvs_log" {
+                  "clone_id"  cid
+                  "item_id"   item-id
+                  "item_name" (get item "name")
+                  "price"     price
+                  "tick_day"  tick-day
+                  "bought_at" (now_iso)
+                })
+                (cvs-apply-effect db cid item)
+                ;; 복권이면 당첨 처리
+                (if (= item-id "lottery")
+                  (cvs-lottery-draw db cid tick-day)
+                  nil)
+                ;; 잔고 거의 없는데 샀을 때 → ambition 강화 (빈곤 탈출 욕구)
+                (if (< balance 10000.0)
+                  (needs-raise db cid "ambition" 5.0)
+                  nil)
+                (println (str "  [🏪편의점] " cname " " (get item "name")
+                              " " price "원 — " (get item "desc")))))))))))
+
+;; ── 전체 틱 (확률 기반 방문) ─────────────────────────────
+(defn cvs-tick [db clones tick-day]
+  (map (fn [clone]
+    (let [cid     (get clone "id")
+          persona (get clone "personality")
+          ;; 방문 확률: 성격별 기본 + needs 기반 조정
+          needs-rows (db_query db "SELECT fun, anxiety, hunger FROM clone_needs WHERE clone_id=?" [cid])
+          fun     (if (> (length needs-rows) 0) (* 1.0 (get (nth needs-rows 0) "fun")) 50.0)
+          anx     (if (> (length needs-rows) 0) (* 1.0 (get (nth needs-rows 0) "anxiety")) 30.0)
+          hgr     (if (> (length needs-rows) 0) (* 1.0 (get (nth needs-rows 0) "hunger")) 0.0)
+          ;; fun 낮거나 불안/배고픔 높으면 방문 확률 증가
+          base-pct (cond
+                     (= persona "COMMUNICATOR") 25
+                     (= persona "EXPLORER")     20
+                     (= persona "CREATOR")      18
+                     (= persona "LEADER")       15
+                     (= persona "INTEGRATOR")   12
+                     (= persona "ANALYZER")     10
+                     (= persona "GUARDIAN")      8
+                     (= persona "RESEARCHER")    8
+                     10)
+          adj-pct  (+ base-pct
+                       (if (< fun 40.0)   10 0)
+                       (if (> anx 60.0)   10 0)
+                       (if (> hgr 50.0)    8 0))]
+      (if (< (rand-int 100) adj-pct)
+        (cvs-visit-one db clone tick-day)
+        nil)))
+  clones))
+
+;; ── API: 오늘 구매 기록 ──────────────────────────────────
+(defn cvs-today-logs [db tick-day]
+  (db_query db
+    "SELECT v.*, c.name clone_name, c.personality
+     FROM cvs_log v JOIN clones c ON v.clone_id=c.id
+     WHERE v.tick_day=?
+     ORDER BY v.bought_at DESC" [tick-day]))
+
+;; ── API: 클론별 총 지출 ──────────────────────────────────
+(defn cvs-stats [db]
+  (db_query db
+    "SELECT c.name, COUNT(*) buys, SUM(v.price) total_spent,
+            GROUP_CONCAT(DISTINCT v.item_name) items
+     FROM cvs_log v JOIN clones c ON v.clone_id=c.id
+     GROUP BY v.clone_id ORDER BY total_spent DESC" []))

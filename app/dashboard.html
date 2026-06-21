@@ -649,11 +649,20 @@
     </div>
   </div>
 
-  <!-- 식사 현황 -->
+  <!-- 식사 + 편의점 묶음 -->
   <div class="section">
-    <div class="section-title">🍽️ 오늘의 식사 <span class="cnt" id="food-cnt">–</span></div>
+    <div class="section-title">🍽️ 오늘의 식사 + 편의점 <span class="cnt" id="food-cnt">–</span></div>
     <div class="section-body">
       <div id="food-panel"></div>
+      <div id="cvs-panel" style="margin-top:10px;border-top:1px solid #1e293b;padding-top:10px"></div>
+    </div>
+  </div>
+
+  <!-- 편의점 잔고 현황 -->
+  <div class="section">
+    <div class="section-title">💰 클론 경제 현황 <span class="cnt" id="eco-cnt">–</span></div>
+    <div class="section-body">
+      <div id="eco-panel"></div>
     </div>
   </div>
 
@@ -1236,6 +1245,84 @@ async function loadFood() {
   });
   html += '</tbody></table>';
   document.getElementById('food-panel').innerHTML = html;
+}
+
+// ── 편의점 구매 현황 ──────────────────────────────────
+async function loadCvs() {
+  const d = await fetch(API + '/cvs').then(r=>r.json()).catch(()=>({today:[],stats:[],items:[]}));
+  const today = d.today || [];
+  const stats = d.stats || [];
+
+  const el = document.getElementById('cvs-panel');
+  if (!today.length) { el.innerHTML = '<div style="color:#4b5563;font-size:11px">🏪 편의점 아직 방문 없음</div>'; return; }
+
+  const ITEM_COLOR = {
+    'cup-ramen':'#f97316','onigiri':'#f97316','dosirak':'#f97316',
+    'beer':'#8b5cf6','icecream':'#ec4899','energy-drink':'#06b6d4',
+    'magazine':'#3b82f6','painkiller':'#10b981','lottery':'#f59e0b','vitamin':'#6366f1'
+  };
+
+  // 오늘 구매 요약 (클론별)
+  const byClone = {};
+  today.forEach(t => {
+    if (!byClone[t.clone_id]) byClone[t.clone_id] = {name:(t.clone_name||'').replace('클론_',''), persona:t.personality, items:[], total:0};
+    byClone[t.clone_id].items.push(t.item_name);
+    byClone[t.clone_id].total += t.price;
+  });
+
+  let html = '<div style="font-size:10px;color:#64748b;margin-bottom:4px">🏪 오늘 편의점 구매</div>';
+  html += Object.values(byClone).map(c => `
+    <div style="display:flex;align-items:center;gap:6px;margin:3px 0;font-size:11px">
+      <span class="persona-badge p-${c.persona} badge-sm3">${PERSONA_SHORT[c.persona]||''}</span>
+      <span style="color:#e2e8f0;min-width:60px">${c.name}</span>
+      <span style="color:#94a3b8;flex:1">${c.items.join(' · ')}</span>
+      <span style="color:#f59e0b;font-weight:600">-${fmtNum(c.total)}원</span>
+    </div>`).join('');
+
+  // 전체 구매 통계
+  const totalSpent = stats.reduce((s,r)=>s+(r.total_spent||0),0);
+  html += `<div style="margin-top:6px;font-size:10px;color:#64748b;border-top:1px solid #1e293b;padding-top:4px">
+    누적 편의점 지출: <b style="color:#f59e0b">${fmtNum(totalSpent)}원</b>
+    · 인기상품: ${stats.slice(0,1).map(s=>(s.items||'').split(',')[0]).join('')}
+  </div>`;
+  el.innerHTML = html;
+}
+
+// ── 경제 현황 (잔고 + 식비 + 편의점 지출) ────────────────
+async function loadEconomy() {
+  const [status, cvsStats] = await Promise.all([
+    fetch(API + '/status').then(r=>r.json()).catch(()=>({clones:[]})),
+    fetch(API + '/cvs/stats').then(r=>r.json()).catch(()=>[])
+  ]);
+  const clones = status.clones || [];
+  if (!clones.length) return;
+
+  const cvsMap = {};
+  cvsStats.forEach(s => cvsMap[s.name] = s.total_spent || 0);
+
+  const sorted = [...clones].sort((a,b)=>b.balance-a.balance);
+  const maxBal = Math.max(...sorted.map(c=>c.balance||0), 1);
+
+  document.getElementById('eco-cnt').textContent = `총 ${fmtNum(sorted.reduce((s,c)=>s+(c.balance||0),0))}원`;
+
+  document.getElementById('eco-panel').innerHTML = sorted.map(c => {
+    const bal = c.balance || 0;
+    const pct = Math.round((bal / maxBal) * 100);
+    const cvs = cvsMap[c.name] || 0;
+    const barColor = bal === 0 ? '#ef4444' : bal < 10000 ? '#f97316' : bal < 100000 ? '#f59e0b' : '#10b981';
+    const balLabel = bal === 0 ? '<span style="color:#ef4444">파산 💀</span>' : `<b style="color:${barColor}">${fmtNum(bal)}원</b>`;
+    return `<div style="margin:4px 0">
+      <div style="display:flex;align-items:center;gap:6px;font-size:11px;margin-bottom:2px">
+        <span class="persona-badge p-${c.personality} badge-sm3">${PERSONA_SHORT[c.personality]||''}</span>
+        <span style="min-width:55px;color:#e2e8f0">${(c.name||'').replace('클론_','')}</span>
+        <div style="flex:1;background:#1e293b;border-radius:3px;height:6px;overflow:hidden">
+          <div style="width:${pct}%;height:100%;background:${barColor};border-radius:3px;transition:width .4s"></div>
+        </div>
+        ${balLabel}
+        ${cvs > 0 ? `<span style="color:#f59e0b;font-size:10px">🏪-${fmtNum(cvs)}</span>` : ''}
+      </div>
+    </div>`;
+  }).join('');
 }
 
 // ── 직업 현황 ─────────────────────────────────────────
@@ -2158,6 +2245,8 @@ async function refreshAll() {
     loadFatigue(),
     loadNeedsHeatmap(),
     loadFood(),
+    loadCvs(),
+    loadEconomy(),
     loadIdentity(),
     loadInboxActivity(),
     loadSnsLog(),

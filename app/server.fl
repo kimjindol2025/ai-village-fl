@@ -245,6 +245,16 @@
 (defn handle-food-today [req]
   (server_json (food-today-logs DB)))
 
+(defn handle-cvs [req]
+  (let [tick-day (food-today (food-tick-count DB))]
+    (server_json {"today"    (cvs-today-logs DB tick-day)
+                  "stats"    (cvs-stats DB)
+                  "items"    CVS-ITEMS
+                  "tick_day" tick-day})))
+
+(defn handle-cvs-stats [req]
+  (server_json (cvs-stats DB)))
+
 (defn handle-clone-detail-full [req]
   (let [id    (server_req_param req "id")
         clone (clone-get DB id)]
@@ -720,6 +730,8 @@
 (server_get  "/shop"           "handle-shop")
 (server_get  "/food"           "handle-food")
 (server_get  "/food/today"     "handle-food-today")
+(server_get  "/cvs"            "handle-cvs")
+(server_get  "/cvs/stats"      "handle-cvs-stats")
 (server_get  "/school"         "handle-school")
 (server_get  "/lang-status"   "handle-lang-status")
 (server_get  "/relations"      "handle-relations")

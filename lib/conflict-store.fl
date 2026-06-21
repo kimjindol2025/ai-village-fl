@@ -31,7 +31,15 @@
      ORDER BY vn.id DESC LIMIT ?" [n]))
 
 ;; ── 갈등 폭발 ─────────────────────────────────────────
-;; 호감 < -150 쌍 → 3% 확률로 충돌 이벤트
+;; 호감 < -150 쌍 → 2% 확률 + 60틱 쿨다운
+(defn conflict-recent? [db cid-a cid-b]
+  (let [rows (db_query db
+        "SELECT COUNT(*) as c FROM village_news
+         WHERE clone_a=? AND clone_b=?
+           AND created_at > datetime('now','-30 minutes')"
+        [cid-a cid-b])]
+    (> (* 1 (get (nth rows 0) "c")) 0)))
+
 (defn conflict-tick [db clones]
   (let [hot-pairs (db_query db
         "SELECT cm.clone_id cid_a, cm.target_id cid_b,
@@ -43,41 +51,39 @@
          WHERE cm.clone_id<>cm.target_id
          GROUP BY cm.clone_id, cm.target_id
          HAVING SUM(cm.weight) < -150
-         ORDER BY SUM(cm.weight) ASC" [])]
+         ORDER BY SUM(cm.weight) ASC
+         LIMIT 5" [])]  ;; 한 틱에 최대 5쌍만
     (map (fn [pair]
-      (if (< (rand-int 100) 3)
+      (if (< (rand-int 100) 2)  ;; 3% → 2%
         (let [cid-a  (* 1 (get pair "cid_a"))
               cid-b  (* 1 (get pair "cid_b"))
               name-a (get pair "name_a")
               name-b (get pair "name_b")
-              score  (* 1 (get pair "score"))
-              ;; 충돌 유형
-              kind   (cond
-                (< score -500) "폭발"
-                (< score -300) "충돌"
-                "마찰")
-              icon   (cond (= kind "폭발") "💥" (= kind "충돌") "⚡" "😤")
-              headline (str icon " " name-a " × " name-b " — " kind " 발생! (호감" score ")")
-              detail   (str name-a "와(과) " name-b "의 누적된 갈등이 폭발했다."
-                            " 마을 전체가 긴장했다.")]
-          (do
-            ;; 양쪽 불안 상승 + 호감 추가 하락
-            (db_exec db "UPDATE clone_needs SET anxiety=MIN(100,anxiety+20) WHERE clone_id=?" [cid-a])
-            (db_exec db "UPDATE clone_needs SET anxiety=MIN(100,anxiety+15) WHERE clone_id=?" [cid-b])
-            (db_exec db "INSERT INTO clone_memories(clone_id,target_id,event_type,weight,detail,created_at)
-                         VALUES(?,?,'conflict',-50,?,?)" [cid-a cid-b (str kind "으로 사이 더 나빠짐") (now_iso)])
-            (db_exec db "INSERT INTO clone_memories(clone_id,target_id,event_type,weight,detail,created_at)
-                         VALUES(?,?,'conflict',-30,?,?)" [cid-b cid-a "갈등에 휘말림" (now_iso)])
-            ;; 마을 뉴스 등록
-            (news-add db "conflict" headline detail cid-a cid-b)
-            ;; 주변 클론들 불안 +5 (목격 효과)
-            (map (fn [c]
-              (let [cid (* 1 (get c "id"))]
-                (if (and (not (= cid cid-a)) (not (= cid cid-b)))
-                  (db_exec db "UPDATE clone_needs SET anxiety=MIN(100,anxiety+5) WHERE clone_id=?" [cid])
-                  nil)))
-              clones)
-            (println (str "  " headline))))
+              score  (* 1 (get pair "score"))]
+          ;; 30분 쿨다운 체크
+          (if (conflict-recent? db cid-a cid-b)
+            nil
+            (let [kind   (cond (< score -500) "폭발" (< score -300) "충돌" "마찰")
+                  icon   (cond (= kind "폭발") "💥" (= kind "충돌") "⚡" "😤")
+                  headline (str icon " " name-a " × " name-b " — " kind " 발생! (호감" score ")")
+                  detail   (str name-a "와(과) " name-b "의 갈등이 " kind "했다.")]
+              (do
+                ;; 양쪽 anxiety — 폭발 피해 대폭 감소
+                (db_exec db "UPDATE clone_needs SET anxiety=MIN(100,anxiety+8) WHERE clone_id=?" [cid-a])
+                (db_exec db "UPDATE clone_needs SET anxiety=MIN(100,anxiety+6) WHERE clone_id=?" [cid-b])
+                (db_exec db "INSERT INTO clone_memories(clone_id,target_id,event_type,weight,detail,created_at)
+                             VALUES(?,?,'conflict',-20,?,?)" [cid-a cid-b (str kind) (now_iso)])
+                (db_exec db "INSERT INTO clone_memories(clone_id,target_id,event_type,weight,detail,created_at)
+                             VALUES(?,?,'conflict',-10,?,?)" [cid-b cid-a "갈등에 휘말림" (now_iso)])
+                (news-add db "conflict" headline detail cid-a cid-b)
+                ;; 주변 클론 불안 +2 (목격 효과 감소)
+                (map (fn [c]
+                  (let [cid (* 1 (get c "id"))]
+                    (if (and (not (= cid cid-a)) (not (= cid cid-b)))
+                      (db_exec db "UPDATE clone_needs SET anxiety=MIN(100,anxiety+2) WHERE clone_id=?" [cid])
+                      nil)))
+                  clones)
+                (println (str "  " headline))))))
         nil))
     hot-pairs)))
 

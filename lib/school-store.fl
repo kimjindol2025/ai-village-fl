@@ -1,7 +1,8 @@
-;; school-store.fl v3.1 — mastery_recent 기반 졸업
-;; 졸업 조건: mastery_recent >= 90% AND quiz_count >= 10
-;; mastery_recent = EMA α=0.1 (최근 ~10회 창)
-;; → 누구든 충분히 반복하면 졸업 가능 (속도 차이만 존재)
+;; school-store.fl v4.0 — 초등 재설계 (ㄱㄴㄷ부터)
+;; 졸업 조건: mastery_recent >= 90% AND quiz_count >= 20
+;; 시험 합격: score >= 85% AND avg_mastery >= 80%
+;; 학습 독립성: 소통 없어도 min exp_rate 25%
+;; 초등 스테이지: 1(자음)→2(모음)→3(명사)→4(동사)→5(문장)→6(인사)→10(음절)→11(업무어휘)→12(사회성)→20(업무문장)→...
 
 ;; ── 테이블 ───────────────────────────────────────────
 
@@ -90,13 +91,138 @@
   (db_exec db "DELETE FROM school_curriculum WHERE stage=51" [])
   (db_exec db "DELETE FROM school_curriculum WHERE stage=60" [])
   (db_exec db "DELETE FROM school_log WHERE stage=40 OR stage=50 OR stage=51 OR stage=60" [])
-  (println "[학교] 구 스테이지(40/50/51/60) 정리 완료"))
+  (println "[학교] 구 스테이지(40/50/51/60) 정리 완료")
+  ;; v4 마이그레이션: 초등 재설계 (자음/모음/명사/동사/문장/인사 추가)
+  ;; stage 1, 2, 3, 4, 5, 6 없으면 → 전체 리셋 후 새 커리큘럼으로
+  (let [has-v4 (* 1 (get (nth (db_query db "SELECT COUNT(*) as c FROM school_curriculum WHERE stage=1" []) 0) "c"))]
+    (if (= has-v4 0)
+      (do
+        (println "[학교] v4 마이그레이션 시작 — 초등 재설계 (ㄱㄴㄷ부터)")
+        (db_exec db "DELETE FROM school_log" [])
+        (db_exec db "DELETE FROM school_exams" [])
+        (println "[학교] v4 — school_log/exams 초기화 완료 (전원 Stage1 재시작)"))
+      nil)))
 
 ;; ── 커리큘럼 시드 ─────────────────────────────────────
 
 (defn school-seed [db]
-  ;; 구 Stage 2(감정어휘)가 있으면 → Stage 21(업무)/22(사회성)으로 교체
-  ;; Stage 21/22 없으면 삽입 (구 Stage 2 감정어휘 있으면 삭제 후 교체)
+  ;; ── v4 초등 Stage 1: 자음 14개 ──
+  (let [has1 (* 1 (get (nth (db_query db "SELECT COUNT(*) as c FROM school_curriculum WHERE stage=1" []) 0) "c"))]
+    (if (= has1 0)
+      (do
+        (map (fn [c]
+          (db_insert db "school_curriculum"
+            {"stage" 1 "item_type" "consonant" "content" c "answer" c "difficulty" 1}))
+          ["ㄱ" "ㄴ" "ㄷ" "ㄹ" "ㅁ" "ㅂ" "ㅅ" "ㅇ" "ㅈ" "ㅊ" "ㅋ" "ㅌ" "ㅍ" "ㅎ"])
+        (println "[학교] Stage 1 자음 14개 시드 완료"))
+      nil))
+  ;; ── v4 초등 Stage 2: 모음 10개 ──
+  (let [has2 (* 1 (get (nth (db_query db "SELECT COUNT(*) as c FROM school_curriculum WHERE stage=2" []) 0) "c"))]
+    (if (= has2 0)
+      (do
+        (map (fn [c]
+          (db_insert db "school_curriculum"
+            {"stage" 2 "item_type" "vowel" "content" c "answer" c "difficulty" 1}))
+          ["ㅏ" "ㅑ" "ㅓ" "ㅕ" "ㅗ" "ㅛ" "ㅜ" "ㅠ" "ㅡ" "ㅣ"])
+        (println "[학교] Stage 2 모음 10개 시드 완료"))
+      nil))
+  ;; ── v4 초등 Stage 3: 기초 명사 50개 ──
+  (let [has3 (* 1 (get (nth (db_query db "SELECT COUNT(*) as c FROM school_curriculum WHERE stage=3" []) 0) "c"))]
+    (if (= has3 0)
+      (do
+        (map (fn [w]
+          (db_insert db "school_curriculum"
+            {"stage" 3 "item_type" "basic-noun" "content" w "answer" w "difficulty" 1}))
+          ["나" "너" "우리" "친구" "가족" "엄마" "아빠" "형" "언니" "동생"
+           "집" "방" "문" "의자" "책상" "가방" "시계" "핸드폰" "컵" "그릇"
+           "밥" "물" "빵" "과일" "채소" "고기" "국" "간식" "음료" "반찬"
+           "해" "달" "별" "나무" "꽃" "산" "강" "바람" "비" "눈"
+           "학교" "회사" "병원" "마트" "공원" "도서관" "지하철" "버스" "카페" "길"])
+        (println "[학교] Stage 3 기초명사 50개 시드 완료"))
+      nil))
+  ;; ── v4 초등 Stage 4: 기초 동사/형용사 50개 ──
+  (let [has4 (* 1 (get (nth (db_query db "SELECT COUNT(*) as c FROM school_curriculum WHERE stage=4" []) 0) "c"))]
+    (if (= has4 0)
+      (do
+        (map (fn [w]
+          (db_insert db "school_curriculum"
+            {"stage" 4 "item_type" "basic-verb" "content" w "answer" w "difficulty" 1}))
+          ["먹다" "마시다" "가다" "오다" "보다" "듣다" "말하다" "쓰다" "읽다" "자다"
+           "일어나다" "앉다" "서다" "뛰다" "걷다" "웃다" "울다" "생각하다" "느끼다" "알다"
+           "하다" "만들다" "주다" "받다" "사다" "팔다" "찾다" "열다" "닫다" "시작하다"
+           "좋다" "나쁘다" "크다" "작다" "빠르다" "느리다" "많다" "적다" "새롭다" "오래되다"
+           "행복하다" "슬프다" "바쁘다" "피곤하다" "배고프다" "배부르다" "아프다" "건강하다" "예쁘다" "멋있다"])
+        (println "[학교] Stage 4 기초동사/형용사 50개 시드 완료"))
+      nil))
+  ;; ── v4 초등 Stage 5: 기초 문장 30개 (주어+서술어) ──
+  (let [has5 (* 1 (get (nth (db_query db "SELECT COUNT(*) as c FROM school_curriculum WHERE stage=5" []) 0) "c"))]
+    (if (= has5 0)
+      (do
+        (map (fn [s]
+          (db_insert db "school_curriculum"
+            {"stage" 5 "item_type" "basic-sentence" "content" s "answer" s "difficulty" 2}))
+          ["나는 밥을 먹었습니다."
+           "나는 물을 마셨습니다."
+           "나는 학교에 갔습니다."
+           "나는 집에 왔습니다."
+           "나는 책을 읽었습니다."
+           "나는 음악을 들었습니다."
+           "나는 친구를 만났습니다."
+           "나는 잠을 잤습니다."
+           "날씨가 좋습니다."
+           "오늘은 바쁩니다."
+           "배가 고픕니다."
+           "피곤합니다."
+           "기분이 좋습니다."
+           "기분이 나쁩니다."
+           "몸이 아픕니다."
+           "건강합니다."
+           "친구가 많습니다."
+           "가족이 소중합니다."
+           "일이 많습니다."
+           "시간이 없습니다."
+           "돈이 없습니다."
+           "집이 멉니다."
+           "학교가 가깝습니다."
+           "음식이 맛있습니다."
+           "책이 재미있습니다."
+           "운동이 좋습니다."
+           "공부가 어렵습니다."
+           "일이 쉽습니다."
+           "날씨가 춥습니다."
+           "날씨가 덥습니다."])
+        (println "[학교] Stage 5 기초문장 30개 시드 완료"))
+      nil))
+  ;; ── v4 초등 Stage 6: 인사/일상 표현 20개 ──
+  (let [has6 (* 1 (get (nth (db_query db "SELECT COUNT(*) as c FROM school_curriculum WHERE stage=6" []) 0) "c"))]
+    (if (= has6 0)
+      (do
+        (map (fn [s]
+          (db_insert db "school_curriculum"
+            {"stage" 6 "item_type" "greeting" "content" s "answer" s "difficulty" 2}))
+          ["안녕하세요."
+           "안녕히 계세요."
+           "안녕히 가세요."
+           "감사합니다."
+           "죄송합니다."
+           "괜찮습니다."
+           "잘 부탁드립니다."
+           "반갑습니다."
+           "처음 뵙겠습니다."
+           "오랜만이에요."
+           "잘 지내셨어요?"
+           "네, 잘 지냈습니다."
+           "수고하셨습니다."
+           "어서 오세요."
+           "좋은 아침입니다."
+           "오늘도 화이팅!"
+           "도움이 필요하시면 말씀해 주세요."
+           "잘 먹겠습니다."
+           "잘 먹었습니다."
+           "내일 봐요."])
+        (println "[학교] Stage 6 인사/일상표현 20개 시드 완료"))
+      nil))
+  ;; ── 기존 Stage 21/22/10/11/12/20/30/31/32 유지 ──
   (let [has21 (* 1 (get (nth (db_query db "SELECT COUNT(*) as c FROM school_curriculum WHERE stage=21" []) 0) "c"))]
     (if (= has21 0)
       (do
@@ -586,7 +712,7 @@
                 (> recv-count 0)
                   (min 35 (+ 25 (floor (* curi 0.05))))
                 true
-                  (max 8 (- 15 (floor (* fat-level 0.2)))))
+                  (max 25 (- 30 (floor (* fat-level 0.2)))))
 
               ;; ── 망각: 활동 없으면 더 강한 감쇠 ──
               decay      (cond
@@ -602,7 +728,7 @@
                            (+ (* old-recent 0.9)
                               (if is-ok 10.0 0.0)
                               decay)))
-              grad       (if (and (>= new-recent 90.0) (>= new-qc 10)) 1 0)]
+              grad       (if (and (>= new-recent 90.0) (>= new-qc 20)) 1 0)]
 
           (db_exec db
             "UPDATE school_log
@@ -677,7 +803,7 @@
          mastery        = ROUND(CAST(correct+1 AS REAL)/(quiz_count+1)*100.0, 1),
          mastery_recent = MIN(99.0, mastery_recent * 0.9 + 10.0),
          graduated      = CASE
-           WHEN MIN(99.0, mastery_recent * 0.9 + 10.0) >= 90.0 AND quiz_count+1 >= 10
+           WHEN MIN(99.0, mastery_recent * 0.9 + 10.0) >= 90.0 AND quiz_count+1 >= 20
            THEN 1 ELSE graduated END
      WHERE clone_id=? AND graduated=0
        AND curriculum_id IN (
@@ -777,9 +903,12 @@
     (if (= exam-stage nil)
       nil
       (let [n-q      (cond
-                          (= exam-stage 10) 15 (= exam-stage 11) 20 (= exam-stage 12) 20
-                          (= exam-stage 20) 15 (= exam-stage 21) 20 (= exam-stage 22) 20
-                          (= exam-stage 30) 15 (= exam-stage 31) 10 (= exam-stage 32) 15
+                          (= exam-stage 1)  14 (= exam-stage 2)  10
+                          (= exam-stage 3)  25 (= exam-stage 4)  25
+                          (= exam-stage 5)  20 (= exam-stage 6)  15
+                          (= exam-stage 10) 20 (= exam-stage 11) 25 (= exam-stage 12) 25
+                          (= exam-stage 20) 25 (= exam-stage 21) 20 (= exam-stage 22) 25
+                          (= exam-stage 30) 20 (= exam-stage 31) 15 (= exam-stage 32) 15
                           20)
             qs       (db_query db
                        "SELECT sc.id, sl.mastery_recent
@@ -794,7 +923,7 @@
             total    (length results)
             correct  (length (filter (fn [ok] ok) results))
             score    (if (> total 0) (* 100.0 (/ (* 1.0 correct) total)) 0.0)
-            pass     (>= score 70.0)
+            pass     (and (>= score 85.0) (>= avg-m 80.0))
             ;; 요인 수집
             avg-m-row (nth (db_query db
                         "SELECT COALESCE(AVG(mastery_recent),0) as am,
@@ -841,9 +970,15 @@
 
 (defn school-stage-next [stage]
   (cond
-    (= stage 10) 11
-    (= stage 11) 12
-    (= stage 12) 20
+    (= stage 1)  2   ;; 자음 → 모음
+    (= stage 2)  3   ;; 모음 → 기초명사
+    (= stage 3)  4   ;; 기초명사 → 기초동사
+    (= stage 4)  5   ;; 기초동사 → 기초문장
+    (= stage 5)  6   ;; 기초문장 → 인사표현
+    (= stage 6)  10  ;; 인사표현 → 음절/알파벳 (초등 졸업)
+    (= stage 10) 11  ;; 음절 → 업무어휘
+    (= stage 11) 12  ;; 업무어휘 → 사회성어휘
+    (= stage 12) 20  ;; 사회성 → 업무문장 (중학 시작)
     (= stage 20) 21
     (= stage 21) 22
     (= stage 22) 30

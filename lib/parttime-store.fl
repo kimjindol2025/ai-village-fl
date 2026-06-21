@@ -1,0 +1,80 @@
+;; parttime-store.fl — 알바 시스템
+;; 잔고 < 10만원 + ambition dominant → 알바 실행
+;; 성격별 알바 종류, 시급 다름
+
+(defn pt-ensure-table [db]
+  (db_create db "CREATE TABLE IF NOT EXISTS parttime_log (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    clone_id   INTEGER NOT NULL,
+    job_name   TEXT NOT NULL,
+    pay        INTEGER NOT NULL,
+    hours      REAL NOT NULL,
+    created_at TEXT NOT NULL
+  )"))
+
+;; 성격별 알바 종류 + 시급 (30분 단위, 한 틱 = 1회 알바)
+(defn pt-job [personality]
+  (cond
+    (= personality "COMMUNICATOR") {"name" "카페 알바"    "pay" 60000 "hours" 4.0 "desc" "손님 응대"}
+    (= personality "CREATOR")      {"name" "프리랜서 디자인" "pay" 80000 "hours" 3.0 "desc" "단기 작업"}
+    (= personality "LEADER")       {"name" "팀장 대행"    "pay" 90000 "hours" 5.0 "desc" "현장 관리"}
+    (= personality "EXPLORER")     {"name" "배달 알바"    "pay" 70000 "hours" 3.5 "desc" "이동 배달"}
+    (= personality "RESEARCHER")   {"name" "과외 알바"    "pay" 75000 "hours" 2.0 "desc" "학생 지도"}
+    (= personality "ANALYZER")     {"name" "데이터 입력"  "pay" 55000 "hours" 4.0 "desc" "엑셀 정리"}
+    (= personality "GUARDIAN")     {"name" "야간 경비"    "pay" 65000 "hours" 8.0 "desc" "시설 관리"}
+    (= personality "INTEGRATOR")   {"name" "행사 스태프"  "pay" 60000 "hours" 6.0 "desc" "행사 보조"}
+    {"name" "편의점 알바" "pay" 50000 "hours" 4.0 "desc" "야간 근무"}))
+
+;; 알바 발동 조건: 잔고 < 100,000 AND ambition > 30
+(defn pt-should-work? [balance ambition]
+  (and (< balance 100000) (> ambition 30.0)))
+
+;; 알바 실행 (1회 = 한 타임)
+(defn pt-do-job [db clone-id cname personality balance ambition]
+  (let [job   (pt-job personality)
+        jname (get job "name")
+        pay   (* 1 (get job "pay"))
+        hrs   (* 1.0 (get job "hours"))
+        desc  (get job "desc")
+        ;; 잔고 낮을수록 더 긴박하게 (절박 보너스 없음, 현실적)
+        urgency (cond
+                  (<= balance 0)      "🆘 파산상태"
+                  (< balance 10000)   "😰 절박"
+                  (< balance 50000)   "😟 위험"
+                  "😐 경계")]
+    (do
+      (db_exec db "UPDATE clones SET balance = balance + ? WHERE id=?" [pay clone-id])
+      (db_insert db "parttime_log" {
+        "clone_id"  clone-id
+        "job_name"  jname
+        "pay"       pay
+        "hours"     hrs
+        "created_at" (now_iso)
+      })
+      ;; needs 변화: anxiety 감소(생산적), fun 감소(지루함), ambition 소폭 충족
+      (needs-satisfy db clone-id "anxiety"  10.0)
+      (needs-satisfy db clone-id "ambition"  5.0)
+      (needs-raise   db clone-id "fun"      -8.0)   ;; 재미없는 일
+      (needs-raise   db clone-id "rest"     15.0)   ;; 피로 증가
+      ;; SNS: 알바 시작 알림 (40% 확률 — 다 올리진 않음)
+      (if (< (rand-int 100) 40)
+        (msg-send db clone-id nil "sns" nil
+          (str "💼 " cname " " urgency " " jname " 나왔다. " pay "원 벌었다."))
+        nil)
+      (println (str "  [💼알바] " cname " " urgency " " jname " +" pay "원 (" hrs "h, " desc ")"))
+      pay)))
+
+;; 통계
+(defn pt-stats [db]
+  (db_query db
+    "SELECT c.name, COUNT(*) shifts, SUM(p.pay) total_earned,
+            GROUP_CONCAT(DISTINCT p.job_name) jobs
+     FROM parttime_log p JOIN clones c ON p.clone_id=c.id
+     GROUP BY p.clone_id ORDER BY total_earned DESC" []))
+
+(defn pt-today-logs [db]
+  (db_query db
+    "SELECT p.*, c.name clone_name, c.personality
+     FROM parttime_log p JOIN clones c ON p.clone_id=c.id
+     WHERE p.created_at > datetime('now', '-24 hours')
+     ORDER BY p.created_at DESC" []))
