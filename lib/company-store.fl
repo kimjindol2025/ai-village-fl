@@ -92,8 +92,52 @@
         }))
         COMPANIES))))
 
-;; ── 클론 회사 배치 ────────────────────────────────────────
+;; ── 클론 회사 배치 (LEADER 1명만 실제 취업) ─────────────
 (defn company-assign [db clones]
+  (let [already (db_query db "SELECT COUNT(*) as c FROM company_members" [])
+        assigned (* 1 (get (nth already 0) "c"))]
+    (if (> assigned 0)
+      nil
+      ;; LEADER 성향 클론 1명만 배치
+      (let [leader (nth (filter (fn [c] (= (get c "personality") "LEADER")) clones) 0)]
+        (if (= leader nil)
+          nil
+          (let [cid    (get leader "id")
+                cname  (get leader "name")
+                persona (get leader "personality")
+                co-id  (persona-company-fit persona)
+                rank-lv 4  ;; 팀장으로 시작
+                rank-row (nth RANKS (- rank-lv 1))
+                pay    (get rank-row "monthly")
+                rname  (get rank-row "name")
+                co-row (nth (filter (fn [c] (= (get c "id") co-id)) COMPANIES) 0)
+                co-name (if (= co-row nil) "AI 방송국" (get co-row "name"))]
+            (do
+              (db_insert db "company_members" {
+                "clone_id"      cid
+                "company_id"    co-id
+                "rank_level"    rank-lv
+                "rank_name"     rname
+                "monthly_pay"   pay
+                "performance"   60
+                "days_worked"   0
+                "joined_at"     (now_iso)
+                "last_pay_tick" 0
+              })
+              (db_exec db "UPDATE companies SET headcount=headcount+1 WHERE id=?" [co-id])
+              (db_insert db "clone_memories" {
+                "clone_id"   cid
+                "event_type" "company-join"
+                "weight"     10.0
+                "detail"     (str cname " " co-name " " rname "(으)로 입사! AI 직원들과 함께 일하게 됨.")
+                "target_id"  0
+                "created_at" (now_iso)
+              })
+              (println (str "  [🏢입사] " cname " → " co-name " " rname " 월 " pay "원 (나머지는 AI 자동 직원)"))
+              nil)))))))
+
+;; ── 구 company-assign 개별 배치 (미사용, 참고용) ──────────
+(defn company-assign-one-unused [db clones]
   (map (fn [clone]
     (let [cid     (get clone "id")
           persona (get clone "personality")
@@ -132,7 +176,7 @@
             (println (str "  [🏢입사] " cname " → " co-name " " rname " 월 " pay "원")))))))
     clones))
 
-;; ── 조회 헬퍼 ────────────────────────────────────────────
+;; ── 조회 헬퍼 ─────────────────────────────────────────────
 (defn company-member-get [db cid]
   (let [rows (db_query db
     "SELECT cm.*, co.name as company_name, co.industry

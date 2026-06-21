@@ -258,13 +258,13 @@
           nil
           (let [mat-stock  (* 1 (get inv-mat "quantity"))
                 prod-stock (* 1 (get inv-prod "quantity"))
-                ;; 직원 수 조회 (생산성 결정)
+                ;; 회사 총 headcount (AI 자동직원 + 클론 합산)
                 headcount  (let [hrows (db_query db
-                              "SELECT COUNT(*) as c FROM company_members WHERE company_id=?" [co-id])]
-                             (* 1 (get (nth hrows 0) "c")))
-                ;; 직원 1명 = 기본 1개 생산 가능, 원자재 없으면 생산 중단
+                              "SELECT headcount FROM companies WHERE id=?" [co-id])]
+                             (if (> (length hrows) 0) (* 1 (get (nth hrows 0) "headcount")) 5))
+                ;; 직원 1명 = 기본 1개 생산, 원자재 없으면 중단
                 can-produce (and (> mat-stock 0) (> headcount 0))
-                produce-qty headcount]  ;; 직원 수만큼 생산
+                produce-qty headcount]  ;; 전체 headcount만큼 생산
             (if (not can-produce)
               (if (> headcount 0)
                 (println (str "  [⚠️생산중단] " co-name " 원자재 소진 — 구입 필요"))
