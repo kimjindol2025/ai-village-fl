@@ -865,26 +865,33 @@
 
 (defn auto-tick []
   (let [t0 (now_iso)]
+    ;; 1. village-tick — 오류 격리 (DB 락 전파 차단)
     (try
       (village-tick DB)
       (catch e (println (str "[tick] ⚠️ 오류: " e))))
-    ;; 10틱마다 LLM 뉴스 생성
-    (let [tc-rows (db_query DB
-                   "SELECT CAST(value AS INTEGER) as v FROM village_config WHERE key='tick_count'" [])
-          tc   (if (> (length tc-rows) 0) (* 1 (get (nth tc-rows 0) "v")) 0)
-          next (+ tc 1)]
-      (db_exec DB "INSERT OR REPLACE INTO village_config(key,value) VALUES('tick_count',?)" [(str next)])
-      (if (= (% next 10) 0)
-        (do
-          (println (str "[tick] 📰 " next "틱 → LLM 뉴스 생성"))
-          (news-llm-tick))
-        nil))
+    ;; 2. LLM 뉴스 — 별도 try-catch (village-tick DB 락과 분리)
+    (try
+      (let [tc-rows (db_query DB
+                     "SELECT CAST(value AS INTEGER) as v FROM village_config WHERE key='tick_count'" [])
+            tc   (if (> (length tc-rows) 0) (* 1 (get (nth tc-rows 0) "v")) 0)
+            next (+ tc 1)]
+        (db_exec DB "INSERT OR REPLACE INTO village_config(key,value) VALUES('tick_count',?)" [(str next)])
+        (if (= (% next 10) 0)
+          (do
+            (println (str "[tick] 📰 " next "틱 → LLM 뉴스 생성"))
+            (news-llm-tick))
+          nil))
+      (catch e2 (println (str "[tick] ⚠️ 뉴스/카운터 오류: " e2))))
+    ;; 3. 완료 로그
     (println (str "[tick] ✅ 완료 [" t0 " → " (now_iso) "] → " (/ TICK-COOLDOWN 1000) "초 후 재실행"))
-    ;; SSE 브로드캐스트: 활성 클라이언트에 스냅샷 push
-    (let [msg-cnt (get (nth (db_query DB "SELECT COUNT(*) c FROM messages" []) 0) "c")
-          gini-r  (nth (db_query DB "WITH r AS (SELECT COUNT(m.id) recv FROM clones c LEFT JOIN messages m ON m.to_id=c.id GROUP BY c.id), o AS (SELECT recv, ROW_NUMBER() OVER (ORDER BY recv) rn FROM r) SELECT ROUND(2.0*SUM(rn*recv)/((SELECT COUNT(*) FROM o)*SUM(recv))-((SELECT COUNT(*) FROM o)+1.0)/(SELECT COUNT(*) FROM o),4) gini FROM o" []) 0)
-          snap    (json_stringify {"type" "tick" "ts" (now_iso) "msg_total" msg-cnt "gini" (get gini-r "gini")})]
-      (sse_broadcast snap))
+    ;; 4. SSE 브로드캐스트 — 별도 try-catch
+    (try
+      (let [msg-cnt (get (nth (db_query DB "SELECT COUNT(*) c FROM messages" []) 0) "c")
+            gini-r  (nth (db_query DB "WITH r AS (SELECT COUNT(m.id) recv FROM clones c LEFT JOIN messages m ON m.to_id=c.id GROUP BY c.id), o AS (SELECT recv, ROW_NUMBER() OVER (ORDER BY recv) rn FROM r) SELECT ROUND(2.0*SUM(rn*recv)/((SELECT COUNT(*) FROM o)*SUM(recv))-((SELECT COUNT(*) FROM o)+1.0)/(SELECT COUNT(*) FROM o),4) gini FROM o" []) 0)
+            snap    (json_stringify {"type" "tick" "ts" (now_iso) "msg_total" msg-cnt "gini" (get gini-r "gini")})]
+        (sse_broadcast snap))
+      (catch e3 (println (str "[tick] ⚠️ SSE 오류: " e3))))
+    ;; 5. 다음 틱 예약 — 항상 실행 (오류와 무관)
     (set_timeout "auto-tick" TICK-COOLDOWN)))
 
 ;; 최초 틱: 서버 시작 5초 후
