@@ -409,36 +409,46 @@
                 (eco-auto-loan db co-id co-name pay tick)
                 nil)
               (do
-                ;; 회사 잔고에서 차감
-                (db_exec db
-                  "UPDATE company_finance SET balance=balance-?, total_costs=total_costs+? WHERE company_id=?"
-                  [pay pay co-id])
-                ;; 직원 계좌에 입금
-                (db_exec db "UPDATE clones SET balance=balance+? WHERE id=?" [pay cid])
-                ;; 은행 거래 기록
-                (db_insert db "bank_logs" {
-                  "clone_id" cid "type" "salary"
-                  "amount" pay "created_at" (now_iso)
-                })
-                ;; 회사 거래 기록
-                (eco-tx db co-id "salary" (- pay)
-                  (str cname " " rname " 월급 지급 -" pay "원") tick)
-                ;; 직원 기억 + 감정
-                (db_insert db "clone_memories" {
-                  "clone_id"   cid
-                  "event_type" "salary-received"
-                  "weight"     15.0
-                  "detail"     (str co-name " " rname " 월급 " pay "원 수령.")
-                  "target_id"  0
-                  "created_at" (now_iso)
-                })
-                ;; last_pay_tick 업데이트
-                (db_exec db
-                  "UPDATE company_members SET days_worked=days_worked+1, last_pay_tick=?, performance=MIN(100,performance+5) WHERE clone_id=?"
-                  [tick cid])
-                (needs-satisfy db cid "anxiety"   10.0)
-                (needs-raise   db cid "ambition"  5.0)
-                (println (str "  [💰월급] " co-name " → " cname " " rname " +" pay "원"))
+                ;; 소득세 10% 원천징수
+                (let [tax     (floor (* pay 0.10))
+                      net-pay (- pay tax)]
+                  (do
+                    ;; 회사 잔고에서 총 월급 차감
+                    (db_exec db
+                      "UPDATE company_finance SET balance=balance-?, total_costs=total_costs+? WHERE company_id=?"
+                      [pay pay co-id])
+                    ;; 세후 금액만 직원 계좌에 입금
+                    (db_exec db "UPDATE clones SET balance=balance+? WHERE id=?" [net-pay cid])
+                    ;; 세금 국고 적립
+                    (db_exec db
+                      "INSERT OR IGNORE INTO village_config(key,value) VALUES('treasury','0')" [])
+                    (db_exec db
+                      "UPDATE village_config SET value=CAST(value AS INTEGER)+? WHERE key='treasury'"
+                      [tax])
+                    ;; 은행 거래 기록
+                    (db_insert db "bank_logs" {
+                      "clone_id" cid "type" "salary"
+                      "amount" net-pay "created_at" (now_iso)
+                    })
+                    ;; 회사 거래 기록
+                    (eco-tx db co-id "salary" (- pay)
+                      (str cname " " rname " 월급 지급 -" pay "원 (소득세 -" tax "원)") tick)
+                    ;; 직원 기억 + 감정
+                    (db_insert db "clone_memories" {
+                      "clone_id"   cid
+                      "event_type" "salary-received"
+                      "weight"     15.0
+                      "detail"     (str co-name " " rname " 월급 " net-pay "원 수령. (소득세 " tax "원 납부)")
+                      "target_id"  0
+                      "created_at" (now_iso)
+                    })
+                    ;; last_pay_tick 업데이트
+                    (db_exec db
+                      "UPDATE company_members SET days_worked=days_worked+1, last_pay_tick=?, performance=MIN(100,performance+5) WHERE clone_id=?"
+                      [tick cid])
+                    (needs-satisfy db cid "anxiety"   10.0)
+                    (needs-raise   db cid "ambition"  5.0)
+                    (println (str "  [💰월급] " co-name " → " cname " " rname " +" net-pay "원 (세후) 소득세-" tax "원"))))
                 nil))))
           members)))))
 

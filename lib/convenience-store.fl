@@ -159,16 +159,25 @@
           (let [needs    (nth needs-rows 0)
                 item-id  (cvs-pick-item persona needs)
                 item     (nth (filter (fn [i] (= (get i "id") item-id)) CVS-ITEMS) 0)
-                price    (* 1 (get item "price"))]
-            (if (< balance price)
+                price    (* 1 (get item "price"))
+                ;; 소비세 10%
+                vat      (floor (* price 0.10))
+                total    (+ price vat)]
+            (if (< balance total)
               nil   ;; 잔고 부족 → 구매 안 함 (욕망은 남음)
               (do
-                (db_exec db "UPDATE clones SET balance = MAX(0, balance - ?) WHERE id=?" [price cid])
+                (db_exec db "UPDATE clones SET balance = MAX(0, balance - ?) WHERE id=?" [total cid])
+                ;; 소비세 국고 적립
+                (db_exec db
+                  "INSERT OR IGNORE INTO village_config(key,value) VALUES('treasury','0')" [])
+                (db_exec db
+                  "UPDATE village_config SET value=CAST(value AS INTEGER)+? WHERE key='treasury'"
+                  [vat])
                 (db_insert db "cvs_log" {
                   "clone_id"  cid
                   "item_id"   item-id
                   "item_name" (get item "name")
-                  "price"     price
+                  "price"     total
                   "tick_day"  tick-day
                   "bought_at" (now_iso)
                 })
