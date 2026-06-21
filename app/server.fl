@@ -29,6 +29,9 @@
 (company-ensure-tables DB)
 (company-seed DB)
 (company-assign DB (clones-list DB))
+;; 경제 시스템 초기화
+(eco-ensure-tables DB)
+(eco-init-all DB 0)
 
 ;; 설정 헬퍼
 (defn config-get-scale [db]
@@ -1372,6 +1375,17 @@
 
 (server_get "/companies"          "handle-companies")
 (server_get "/company/member/:id" "handle-company-member")
+
+;; ── 회사 경제 API ─────────────────────────────────────────
+(defn handle-eco-summary [req]
+  (server_json {"companies" (eco-all-summary DB)}))
+
+(defn handle-eco-detail [req]
+  (let [id (str-to-num (server_req_param req "id"))]
+    (server_json (eco-company-detail DB id))))
+
+(server_get "/eco/summary"     "handle-eco-summary")
+(server_get "/eco/company/:id" "handle-eco-detail")
 
 ;; ── 클론 독백 시스템 (클론이 스스로 Ollama를 찾아감) ──────────────
 

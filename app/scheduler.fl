@@ -22,6 +22,7 @@
 (load "../lib/convenience-store.fl")
 (load "../lib/parttime-store.fl")
 (load "../lib/company-store.fl")
+(load "../lib/company-economy.fl")
 
 ;; ── 학교 단어 사용 마킹 + N-gram 학습 ──────────────
 (defn mark-words-used [db clone-id words]
@@ -369,11 +370,16 @@
       (cvs-tick db clones (food-today (food-tick-count db)))
       ;; 알바 틱 (공고→지원→채용→근무→급여)
       (pt-tick db clones (food-tick-count db))
-      ;; 회사 틱 (출근 + 월급 + 승진 + 퇴사 체크)
+      ;; 회사 틱 (출근 + 미팅 + 승진 + 퇴사)
       (company-ensure-tables db)
       (company-seed db)
       (company-assign db clones)
       (company-tick db clones (food-tick-count db))
+      ;; 경제 틱 (원자재→생산→판매→월급→대출상환)
+      (eco-ensure-tables db)
+      (eco-init-all db (food-tick-count db))
+      (let [cos (db_query db "SELECT * FROM companies" [])]
+        (eco-tick db cos (food-tick-count db)))
       (map (fn [clone]
         (let [cid     (get clone "id")
               persona (get clone "personality")

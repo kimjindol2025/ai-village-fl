@@ -1,0 +1,505 @@
+;; company-economy.fl — 회사 실물 경제 시스템
+;; 원자재 구입 → 생산 → 판매 → 월급 지급 → 대출 상환 사이클
+
+;; ── 산업별 경제 데이터 ─────────────────────────────────────
+(define ECO-INDUSTRY {
+  "media" {
+    "init-loan"      2000000
+    "loan-rate"      0.05
+    "material-name"  "카메라/편집SW/스튜디오임대"
+    "material-cost"  150000
+    "material-min"   2
+    "buy-interval"   30
+    "product-name"   "콘텐츠 편"
+    "produce-cost"   1
+    "sell-price"     500000
+    "sell-interval"  30
+    "produce-interval" 10
+  }
+  "research" {
+    "init-loan"      3000000
+    "loan-rate"      0.04
+    "material-name"  "연구재료/서버시간/학술DB"
+    "material-cost"  200000
+    "material-min"   1
+    "buy-interval"   30
+    "product-name"   "연구 보고서"
+    "produce-cost"   1
+    "sell-price"     1000000
+    "sell-interval"  45
+    "produce-interval" 15
+  }
+  "retail" {
+    "init-loan"      1500000
+    "loan-rate"      0.06
+    "material-name"  "상품재고/포장재/물류비"
+    "material-cost"  80000
+    "material-min"   5
+    "buy-interval"   10
+    "product-name"   "판매 묶음"
+    "produce-cost"   1
+    "sell-price"     150000
+    "sell-interval"  10
+    "produce-interval" 5
+  }
+  "security" {
+    "init-loan"      2500000
+    "loan-rate"      0.045
+    "material-name"  "보안장비/소프트웨어/인증"
+    "material-cost"  180000
+    "material-min"   2
+    "buy-interval"   30
+    "product-name"   "보안 계약"
+    "produce-cost"   1
+    "sell-price"     600000
+    "sell-interval"  30
+    "produce-interval" 15
+  }
+  "creative" {
+    "init-loan"      3500000
+    "loan-rate"      0.05
+    "material-name"  "그래픽카드/엔진라이선스/사운드"
+    "material-cost"  300000
+    "material-min"   1
+    "buy-interval"   30
+    "product-name"   "게임 타이틀"
+    "produce-cost"   1
+    "sell-price"     2000000
+    "sell-interval"  90
+    "produce-interval" 30
+  }
+  "logistics" {
+    "init-loan"      2000000
+    "loan-rate"      0.05
+    "material-name"  "연료/차량유지/창고임대"
+    "material-cost"  120000
+    "material-min"   3
+    "buy-interval"   15
+    "product-name"   "운송 건"
+    "produce-cost"   1
+    "sell-price"     250000
+    "sell-interval"  15
+    "produce-interval" 8
+  }
+  "analytics" {
+    "init-loan"      2800000
+    "loan-rate"      0.045
+    "material-name"  "데이터서버/분석SW/클라우드"
+    "material-cost"  220000
+    "material-min"   2
+    "buy-interval"   20
+    "product-name"   "분석 리포트"
+    "produce-cost"   1
+    "sell-price"     800000
+    "sell-interval"  40
+    "produce-interval" 20
+  }
+})
+
+;; ── 테이블 ──────────────────────────────────────────────────
+(defn eco-ensure-tables [db]
+  (do
+    ;; 회사 재무 (잔고, 대출, 누적수익)
+    (db_create db "CREATE TABLE IF NOT EXISTS company_finance (
+      company_id      INTEGER PRIMARY KEY,
+      balance         INTEGER DEFAULT 0,
+      loan_amount     INTEGER DEFAULT 0,
+      loan_rate       REAL    DEFAULT 0.05,
+      loan_paid       INTEGER DEFAULT 0,
+      total_revenue   INTEGER DEFAULT 0,
+      total_costs     INTEGER DEFAULT 0,
+      credit_score    INTEGER DEFAULT 70,
+      founded_tick    INTEGER DEFAULT 0,
+      last_settle_tick INTEGER DEFAULT 0
+    )")
+    ;; 원자재 & 생산품 재고
+    (db_create db "CREATE TABLE IF NOT EXISTS company_inventory (
+      id              INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id      INTEGER NOT NULL,
+      item_type       TEXT NOT NULL,
+      item_name       TEXT NOT NULL,
+      quantity        INTEGER DEFAULT 0,
+      unit_cost       INTEGER DEFAULT 0,
+      updated_at      TEXT NOT NULL,
+      UNIQUE(company_id, item_type)
+    )")
+    ;; 거래 내역 (원자재구입/생산/판매/월급/대출/상환/세금)
+    (db_create db "CREATE TABLE IF NOT EXISTS company_transactions (
+      id              INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id      INTEGER NOT NULL,
+      tx_type         TEXT NOT NULL,
+      amount          INTEGER NOT NULL,
+      detail          TEXT,
+      tick            INTEGER NOT NULL,
+      created_at      TEXT NOT NULL
+    )")
+    nil))
+
+;; ── 헬퍼 ────────────────────────────────────────────────────
+(defn eco-industry-data [industry]
+  (get ECO-INDUSTRY industry))
+
+(defn eco-finance-get [db co-id]
+  (let [rows (db_query db "SELECT * FROM company_finance WHERE company_id=?" [co-id])]
+    (if (> (length rows) 0) (nth rows 0) nil)))
+
+(defn eco-inventory-get [db co-id item-type]
+  (let [rows (db_query db
+    "SELECT * FROM company_inventory WHERE company_id=? AND item_type=?" [co-id item-type])]
+    (if (> (length rows) 0) (nth rows 0) nil)))
+
+(defn eco-tx [db co-id tx-type amount detail tick]
+  (db_insert db "company_transactions" {
+    "company_id" co-id
+    "tx_type"    tx-type
+    "amount"     amount
+    "detail"     detail
+    "tick"       tick
+    "created_at" (now_iso)
+  }))
+
+;; ── 초기화: 회사 창업 대출 ──────────────────────────────────
+(defn eco-init-company [db co-id co-name industry tick]
+  (let [exists (eco-finance-get db co-id)]
+    (if (not (= exists nil))
+      nil
+      (let [edata    (eco-industry-data industry)
+            loan     (get edata "init-loan")
+            rate     (get edata "loan-rate")
+            mat-cost (get edata "material-cost")
+            mat-name (get edata "material-name")
+            prod-name (get edata "product-name")]
+        (do
+          ;; 재무 초기화 (대출금으로 시작)
+          (db_insert db "company_finance" {
+            "company_id"       co-id
+            "balance"          loan
+            "loan_amount"      loan
+            "loan_rate"        rate
+            "loan_paid"        0
+            "total_revenue"    0
+            "total_costs"      0
+            "credit_score"     70
+            "founded_tick"     tick
+            "last_settle_tick" tick
+          })
+          ;; 원자재 재고 초기화 (구매 전: 0)
+          (db_insert db "company_inventory" {
+            "company_id" co-id
+            "item_type"  "material"
+            "item_name"  mat-name
+            "quantity"   0
+            "unit_cost"  mat-cost
+            "updated_at" (now_iso)
+          })
+          ;; 생산품 재고 초기화
+          (db_insert db "company_inventory" {
+            "company_id" co-id
+            "item_type"  "product"
+            "item_name"  prod-name
+            "quantity"   0
+            "unit_cost"  0
+            "updated_at" (now_iso)
+          })
+          ;; 대출 거래 기록
+          (eco-tx db co-id "loan" loan
+            (str "창업 대출 " loan "원 (연 " (* rate 100) "% 이자)") tick)
+          (println (str "  [🏦창업대출] " co-name " " loan "원 (연이자 " (* rate 100) "%)"))
+          nil)))))
+
+;; ── 1. 원자재 구입 ──────────────────────────────────────────
+(defn eco-buy-materials [db co-id co-name industry tick]
+  (let [edata    (eco-industry-data industry)
+        interval (get edata "buy-interval")
+        mat-min  (get edata "material-min")
+        mat-cost (get edata "material-cost")
+        mat-name (get edata "material-name")]
+    (if (not (= (% tick interval) 0))
+      nil
+      (let [finance  (eco-finance-get db co-id)
+            inv      (eco-inventory-get db co-id "material")]
+        (if (or (= finance nil) (= inv nil))
+          nil
+          (let [bal      (* 1 (get finance "balance"))
+                stock    (* 1 (get inv "quantity"))
+                ;; 재고 부족 시만 구입 (최소 보유량의 2배 채우기)
+                need-buy (< stock mat-min)
+                buy-qty  3  ;; 3묶음씩 구입
+                total    (* mat-cost buy-qty)]
+            (if (not need-buy)
+              nil
+              (if (< bal total)
+                ;; 잔고 부족 → 긴급 대출
+                (do
+                  (eco-auto-loan db co-id co-name total tick)
+                  nil)
+                (do
+                  (db_exec db
+                    "UPDATE company_finance SET balance=balance-?, total_costs=total_costs+? WHERE company_id=?"
+                    [total total co-id])
+                  (db_exec db
+                    "UPDATE company_inventory SET quantity=quantity+?, updated_at=? WHERE company_id=? AND item_type='material'"
+                    [buy-qty (now_iso) co-id])
+                  (eco-tx db co-id "material-buy" (- total)
+                    (str mat-name " " buy-qty "묶음 구입 " total "원") tick)
+                  (println (str "  [📦원자재] " co-name " " mat-name " " buy-qty "묶음 구입 -" total "원"))
+                  nil)))))))))
+
+;; ── 2. 생산 ─────────────────────────────────────────────────
+(defn eco-produce [db co-id co-name industry tick]
+  (let [edata    (eco-industry-data industry)
+        interval (get edata "produce-interval")]
+    (if (not (= (% tick interval) 0))
+      nil
+      (let [inv-mat  (eco-inventory-get db co-id "material")
+            inv-prod (eco-inventory-get db co-id "product")
+            finance  (eco-finance-get db co-id)]
+        (if (or (= inv-mat nil) (= inv-prod nil) (= finance nil))
+          nil
+          (let [mat-stock  (* 1 (get inv-mat "quantity"))
+                prod-stock (* 1 (get inv-prod "quantity"))
+                ;; 직원 수 조회 (생산성 결정)
+                headcount  (let [hrows (db_query db
+                              "SELECT COUNT(*) as c FROM company_members WHERE company_id=?" [co-id])]
+                             (* 1 (get (nth hrows 0) "c")))
+                ;; 직원 1명 = 기본 1개 생산 가능, 원자재 없으면 생산 중단
+                can-produce (and (> mat-stock 0) (> headcount 0))
+                produce-qty headcount]  ;; 직원 수만큼 생산
+            (if (not can-produce)
+              (if (> headcount 0)
+                (println (str "  [⚠️생산중단] " co-name " 원자재 소진 — 구입 필요"))
+                nil)
+              (do
+                (db_exec db
+                  "UPDATE company_inventory SET quantity=quantity-1, updated_at=? WHERE company_id=? AND item_type='material'"
+                  [(now_iso) co-id])
+                (db_exec db
+                  "UPDATE company_inventory SET quantity=quantity+?, updated_at=? WHERE company_id=? AND item_type='product'"
+                  [produce-qty (now_iso) co-id])
+                (println (str "  [🔨생산] " co-name " " (get inv-prod "item_name") " " produce-qty "개 생산 (직원 " headcount "명)"))
+                nil))))))))
+
+;; ── 3. 판매 ─────────────────────────────────────────────────
+(defn eco-sell [db co-id co-name industry tick]
+  (let [edata    (eco-industry-data industry)
+        interval (get edata "sell-interval")
+        sell-price (get edata "sell-price")]
+    (if (not (= (% tick interval) 0))
+      nil
+      (let [inv-prod (eco-inventory-get db co-id "product")]
+        (if (= inv-prod nil)
+          nil
+          (let [stock (* 1 (get inv-prod "quantity"))
+                prod-name (get inv-prod "item_name")]
+            (if (= stock 0)
+              nil
+              (let [revenue (* sell-price stock)]
+                (do
+                  (db_exec db
+                    "UPDATE company_finance SET balance=balance+?, total_revenue=total_revenue+? WHERE company_id=?"
+                    [revenue revenue co-id])
+                  (db_exec db
+                    "UPDATE company_inventory SET quantity=0, updated_at=? WHERE company_id=? AND item_type='product'"
+                    [(now_iso) co-id])
+                  (eco-tx db co-id "sale" revenue
+                    (str prod-name " " stock "개 판매 +" revenue "원") tick)
+                  (println (str "  [💵판매] " co-name " " prod-name " " stock "개 → +" revenue "원"))
+                  nil)))))))))
+
+;; ── 4. 자동 대출 (잔고 부족 시) ─────────────────────────────
+(defn eco-auto-loan [db co-id co-name amount tick]
+  (let [finance (eco-finance-get db co-id)]
+    (if (= finance nil)
+      nil
+      (let [credit   (* 1 (get finance "credit_score"))
+            max-loan (* credit 30000)  ;; 신용점수 × 3만원
+            cur-loan (* 1 (get finance "loan_amount"))
+            new-loan (+ cur-loan amount)
+            rate     (if (< credit 50) 0.12
+                       (if (< credit 70) 0.08
+                         0.05))]
+        (if (> new-loan max-loan)
+          (println (str "  [❌대출불가] " co-name " 한도초과 (현재" cur-loan "원 / 한도" max-loan "원)"))
+          (do
+            (db_exec db
+              "UPDATE company_finance SET balance=balance+?, loan_amount=loan_amount+?, loan_rate=? WHERE company_id=?"
+              [amount amount rate co-id])
+            (eco-tx db co-id "loan" amount
+              (str "긴급 대출 " amount "원 (연 " (* rate 100) "% 신용점수 " credit ")") tick)
+            (println (str "  [🏦긴급대출] " co-name " +" amount "원 (신용 " credit "점 / 금리 " (* rate 100) "%)"))))))))
+
+;; ── 5. 월 정산 (30 village-day = 900틱마다) ────────────────
+(defn eco-monthly-settle [db co-id co-name industry tick]
+  (let [finance (eco-finance-get db co-id)]
+    (if (= finance nil)
+      nil
+      (let [last-settle (* 1 (get finance "last_settle_tick"))
+            settle-interval 900]  ;; 30 village-day
+        (if (< (- tick last-settle) settle-interval)
+          nil
+          (let [bal        (* 1 (get finance "balance"))
+                loan       (* 1 (get finance "loan_amount"))
+                rate       (* 1.0 (get finance "loan_rate"))
+                ;; 이자 계산 (월 이자 = 연이자 / 12)
+                interest   (floor (* loan (/ rate 12)))
+                ;; 원금 상환 (잔고 여유 있으면 10% 상환)
+                principal  (if (> bal (* interest 3)) (floor (* loan 0.1)) 0)
+                total-repay (+ interest principal)
+                ;; 영업이익
+                rev   (* 1 (get finance "total_revenue"))
+                costs (* 1 (get finance "total_costs"))
+                profit (- rev costs)
+                ;; 세금 (이익의 20%)
+                tax   (if (> profit 0) (floor (* profit 0.2)) 0)
+                ;; 신용점수 갱신 (상환하면 +5, 연체하면 -10)
+                repay-ok  (>= bal total-repay)
+                new-credit (let [cur (* 1 (get finance "credit_score"))]
+                             (if repay-ok
+                               (min 100 (+ cur 5))
+                               (max 10  (- cur 10))))]
+            (do
+              (if repay-ok
+                (do
+                  (db_exec db
+                    "UPDATE company_finance
+                     SET balance=balance-?, loan_amount=MAX(0,loan_amount-?),
+                         loan_paid=loan_paid+?, credit_score=?, last_settle_tick=?,
+                         total_revenue=0, total_costs=0
+                     WHERE company_id=?"
+                    [total-repay principal total-repay new-credit tick co-id])
+                  (eco-tx db co-id "loan-repay" (- total-repay)
+                    (str "이자 " interest "원 + 원금상환 " principal "원") tick)
+                  (println (str "  [💳상환] " co-name " 이자" interest "원 + 원금" principal "원 상환")))
+                (do
+                  (db_exec db
+                    "UPDATE company_finance SET credit_score=?, last_settle_tick=?, total_revenue=0, total_costs=0 WHERE company_id=?"
+                    [new-credit tick co-id])
+                  (println (str "  [⚠️연체] " co-name " 잔고부족 (잔고" bal "원 < 상환액" total-repay "원) 신용" new-credit "점"))))
+              ;; 세금 납부
+              (if (> tax 0)
+                (do
+                  (db_exec db
+                    "UPDATE company_finance SET balance=balance-? WHERE company_id=?"
+                    [tax co-id])
+                  (eco-tx db co-id "tax" (- tax)
+                    (str "법인세 " tax "원 (이익 " profit "원의 20%)") tick)
+                  (println (str "  [🧾세금] " co-name " 법인세 " tax "원")))
+                nil)
+              nil)))))))
+
+;; ── 6. 직원 월급 (회사 잔고에서 직접 지급) ──────────────────
+(defn eco-pay-salary [db co-id co-name tick]
+  (let [finance (eco-finance-get db co-id)]
+    (if (= finance nil)
+      nil
+      (let [members (db_query db
+                      "SELECT cm.clone_id, cm.monthly_pay, cm.rank_name, c.name as cname
+                       FROM company_members cm JOIN clones c ON cm.clone_id=c.id
+                       WHERE cm.company_id=? AND cm.last_pay_tick < ?"
+                      [co-id (- tick 29)])]
+        (map (fn [m]
+          (let [cid   (get m "clone_id")
+                pay   (* 1 (get m "monthly_pay"))
+                cname (get m "cname")
+                rname (get m "rank_name")
+                bal   (* 1 (get finance "balance"))]
+            (if (< bal pay)
+              ;; 잔고 부족 → 긴급 대출 후 지급
+              (do
+                (eco-auto-loan db co-id co-name pay tick)
+                nil)
+              (do
+                ;; 회사 잔고에서 차감
+                (db_exec db
+                  "UPDATE company_finance SET balance=balance-?, total_costs=total_costs+? WHERE company_id=?"
+                  [pay pay co-id])
+                ;; 직원 계좌에 입금
+                (db_exec db "UPDATE clones SET balance=balance+? WHERE id=?" [pay cid])
+                ;; 은행 거래 기록
+                (db_insert db "bank_logs" {
+                  "clone_id" cid "type" "salary"
+                  "amount" pay "created_at" (now_iso)
+                })
+                ;; 회사 거래 기록
+                (eco-tx db co-id "salary" (- pay)
+                  (str cname " " rname " 월급 지급 -" pay "원") tick)
+                ;; 직원 기억 + 감정
+                (db_insert db "clone_memories" {
+                  "clone_id"   cid
+                  "event_type" "salary-received"
+                  "weight"     15.0
+                  "detail"     (str co-name " " rname " 월급 " pay "원 수령.")
+                  "target_id"  0
+                  "created_at" (now_iso)
+                })
+                ;; last_pay_tick 업데이트
+                (db_exec db
+                  "UPDATE company_members SET days_worked=days_worked+1, last_pay_tick=?, performance=MIN(100,performance+5) WHERE clone_id=?"
+                  [tick cid])
+                (needs-satisfy db cid "anxiety"   10.0)
+                (needs-raise   db cid "ambition"  5.0)
+                (println (str "  [💰월급] " co-name " → " cname " " rname " +" pay "원"))
+                nil))))
+          members)))))
+
+;; ── 전체 경제 틱 ────────────────────────────────────────────
+(defn eco-tick [db companies-with-fin tick]
+  (map (fn [co]
+    (let [co-id   (* 1 (get co "id"))
+          co-name (get co "name")
+          industry (get co "industry")]
+      (do
+        ;; 원자재 구입 (산업별 주기)
+        (eco-buy-materials db co-id co-name industry tick)
+        ;; 생산 (산업별 주기)
+        (eco-produce db co-id co-name industry tick)
+        ;; 판매 (산업별 주기)
+        (eco-sell db co-id co-name industry tick)
+        ;; 월급 (30틱마다)
+        (if (= (% tick 30) 0)
+          (eco-pay-salary db co-id co-name tick)
+          nil)
+        ;; 월 정산 (900틱마다)
+        (eco-monthly-settle db co-id co-name industry tick)
+        nil)))
+    companies-with-fin))
+
+;; ── 경제 초기화 (최초 1회) ──────────────────────────────────
+(defn eco-init-all [db tick]
+  (let [cos (db_query db "SELECT * FROM companies" [])]
+    (map (fn [co]
+      (eco-init-company db
+        (* 1 (get co "id"))
+        (get co "name")
+        (get co "industry")
+        tick))
+      cos)))
+
+;; ── 조회 API ────────────────────────────────────────────────
+(defn eco-company-detail [db co-id]
+  (let [finance (eco-finance-get db co-id)
+        mat     (eco-inventory-get db co-id "material")
+        prod    (eco-inventory-get db co-id "product")
+        txs     (db_query db
+                  "SELECT * FROM company_transactions WHERE company_id=? ORDER BY id DESC LIMIT 15"
+                  [co-id])
+        members (db_query db
+                  "SELECT cm.rank_name, cm.monthly_pay, c.name
+                   FROM company_members cm JOIN clones c ON cm.clone_id=c.id
+                   WHERE cm.company_id=?" [co-id])]
+    {
+      "finance"  finance
+      "material" mat
+      "product"  prod
+      "transactions" txs
+      "members"  members
+    }))
+
+(defn eco-all-summary [db]
+  (db_query db
+    "SELECT co.id, co.name, co.industry, co.headcount,
+            cf.balance, cf.loan_amount, cf.loan_rate, cf.credit_score,
+            cf.total_revenue, cf.total_costs
+     FROM companies co
+     LEFT JOIN company_finance cf ON co.id=cf.company_id
+     ORDER BY cf.balance DESC NULLS LAST" []))
