@@ -1387,6 +1387,15 @@
 (server_get "/eco/summary"     "handle-eco-summary")
 (server_get "/eco/company/:id" "handle-eco-detail")
 
+;; ── 출퇴근 현황 API ───────────────────────────────────────
+(defn handle-attendance [req]
+  (server_json {
+    "today"  (attendance-today DB)
+    "events" (attendance-events-recent DB 20)
+  }))
+
+(server_get "/attendance" "handle-attendance")
+
 ;; ── 클론 독백 시스템 (클론이 스스로 Ollama를 찾아감) ──────────────
 
 (defn clone-speak [db clone]

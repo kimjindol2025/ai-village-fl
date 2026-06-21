@@ -1,0 +1,223 @@
+;; company-attendance.fl — 출퇴근 / 근태 / 해고 시스템
+
+;; ── 출근 의향 판단 ────────────────────────────────────────
+(defn attendance-want-work? [db cid]
+  (let [needs (nth (db_query db "SELECT * FROM clone_needs WHERE clone_id=?" [cid]) 0)
+        ambition  (if (= needs nil) 50 (* 1.0 (get needs "ambition")))
+        fatigue   (if (= needs nil) 40 (* 1.0 (get needs "fatigue")))
+        anxiety   (if (= needs nil) 30 (* 1.0 (get needs "anxiety")))
+        ;; 출근 점수: 야망 높고 피로/불안 낮을수록 출근 의향
+        work-score (- ambition (* 0.6 fatigue) (* 0.4 anxiety))]
+    (> work-score 10)))
+
+;; 조퇴 의향 판단 (출근 중에 체크)
+(defn attendance-want-leave? [db cid]
+  (let [needs (nth (db_query db "SELECT * FROM clone_needs WHERE clone_id=?" [cid]) 0)
+        fatigue  (if (= needs nil) 40 (* 1.0 (get needs "fatigue")))
+        anxiety  (if (= needs nil) 30 (* 1.0 (get needs "anxiety")))]
+    (or (> fatigue 80) (> anxiety 85))))
+
+;; ── 출퇴근 로그 기록 ─────────────────────────────────────
+(defn att-log [db cid co-id vday tick event detail]
+  (db_insert db "company_attendance" {
+    "clone_id"   cid
+    "company_id" co-id
+    "village_day" vday
+    "tick"       tick
+    "event"      event
+    "detail"     detail
+    "created_at" (now_iso)
+  }))
+
+;; ── 하루 시작 리셋 (30틱마다) ───────────────────────────
+(defn attendance-day-reset [db tick]
+  (if (= (% tick 30) 0)
+    (do
+      (db_exec db "UPDATE company_members SET today_status='none', checkin_tick=0, checkout_tick=0 WHERE is_fired=0" [])
+      (println "  [📅출퇴근] 하루 시작 — 출근 상태 리셋"))
+    nil))
+
+;; ── 출근 처리 ────────────────────────────────────────────
+(defn attendance-checkin [db cid cname co-id co-name tick vday]
+  (do
+    (db_exec db
+      "UPDATE company_members SET today_status='working', checkin_tick=?, consecutive_absent=0 WHERE clone_id=?"
+      [tick cid])
+    (db_exec db "UPDATE companies SET headcount=headcount+0 WHERE id=?" [co-id])
+    (att-log db cid co-id vday tick "checkin"
+      (str cname " 출근 (" co-name ") tick=" tick))
+    ;; 기억 기록
+    (db_insert db "clone_memories" {
+      "clone_id"   cid  "event_type" "work-checkin"
+      "weight"     3.0
+      "detail"     (str co-name " 출근. 오늘도 열심히 일해보자.")
+      "target_id"  0    "created_at" (now_iso)
+    })
+    (needs-raise db cid "ambition" 3.0)
+    (println (str "  [🟢출근] " cname " → " co-name))
+    nil))
+
+;; ── 퇴근 처리 ────────────────────────────────────────────
+(defn attendance-checkout [db cid cname co-id co-name tick vday reason]
+  (let [checkin (let [row (nth (db_query db "SELECT checkin_tick FROM company_members WHERE clone_id=?" [cid]) 0)]
+                  (if (= row nil) tick (* 1 (get row "checkin_tick"))))
+        hours-worked (/ (- tick checkin) 6.0)  ;; 6틱 = 1시간
+        hourly (let [row (nth (db_query db "SELECT monthly_pay FROM company_members WHERE clone_id=?" [cid]) 0)]
+                 (if (= row nil) 800000 (/ (* 1 (get row "monthly_pay")) 160)))
+        earned (floor (* hourly hours-worked))
+        early  (= reason "early")]
+    (do
+      (db_exec db
+        "UPDATE company_members SET today_status='done', checkout_tick=?,
+         days_worked=days_worked+1,
+         attitude_score=MAX(0,MIN(100,attitude_score+?))
+         WHERE clone_id=?"
+        [tick (if early -8 5) cid])
+      (att-log db cid co-id vday tick (if early "early-leave" "checkout")
+        (str cname " 퇴근 (" (if early "조기퇴근" "정상퇴근") ") 근무 " hours-worked "h 수당 " earned "원"))
+      ;; 기억
+      (db_insert db "clone_memories" {
+        "clone_id"   cid  "event_type" "work-checkout"
+        "weight"     (if early 5.0 3.0)
+        "detail"     (str co-name (if early " 조기퇴근. 피곤하거나 하기 싫었다." " 퇴근. 오늘 하루 마무리."))
+        "target_id"  0    "created_at" (now_iso)
+      })
+      (if early
+        (needs-raise db cid "anxiety" 5.0)
+        (needs-raise db cid "ambition" 5.0))
+      (println (str "  [🔵퇴근] " cname " ← " co-name (if early " (조기퇴근⚡)" "") " " hours-worked "h"))
+      nil)))
+
+;; ── 결근 처리 ────────────────────────────────────────────
+(defn attendance-absent [db cid cname co-id co-name tick vday]
+  (let [row (nth (db_query db "SELECT consecutive_absent, attitude_score FROM company_members WHERE clone_id=?" [cid]) 0)
+        consec (if (= row nil) 0 (* 1 (get row "consecutive_absent")))
+        new-consec (+ consec 1)]
+    (do
+      (db_exec db
+        "UPDATE company_members SET today_status='absent', consecutive_absent=?,
+         attitude_score=MAX(0,attitude_score-15) WHERE clone_id=?"
+        [new-consec cid])
+      (att-log db cid co-id vday tick "absent"
+        (str cname " 결근 (연속 " new-consec "일)"))
+      (db_insert db "clone_memories" {
+        "clone_id"   cid  "event_type" "work-absent"
+        "weight"     8.0
+        "detail"     (str co-name " 결근. 회사에 가기 싫었다. 연속 " new-consec "일째.")
+        "target_id"  0    "created_at" (now_iso)
+      })
+      (println (str "  [🔴결근] " cname " (" co-name " 연속 " new-consec "일)"))
+      nil)))
+
+;; ── 해고 체크 ────────────────────────────────────────────
+(defn attendance-fire-check [db cid cname co-id co-name]
+  (let [row (nth (db_query db
+                  "SELECT attitude_score, consecutive_absent, rank_name FROM company_members WHERE clone_id=?" [cid]) 0)]
+    (if (= row nil)
+      nil
+      (let [att      (* 1 (get row "attitude_score"))
+            consec   (* 1 (get row "consecutive_absent"))
+            rname    (get row "rank_name")
+            fired    (or (>= consec 3) (< att 20))]
+        (if (not fired)
+          nil
+          (do
+            (db_exec db "UPDATE company_members SET is_fired=1, today_status='fired' WHERE clone_id=?" [cid])
+            (db_exec db "UPDATE companies SET headcount=MAX(5,headcount-1) WHERE id=?" [co-id])
+            (att-log db cid co-id 0 0 "fired"
+              (str cname " 해고 (근태점수 " att " / 연속결근 " consec "일)"))
+            (db_insert db "clone_memories" {
+              "clone_id"   cid  "event_type" "work-fired"
+              "weight"     20.0
+              "detail"     (str co-name "에서 해고됨. 근태 " att "점. 연속결근 " consec "일. 충격이 크다.")
+              "target_id"  0    "created_at" (now_iso)
+            })
+            (needs-raise db cid "anxiety" 25.0)
+            (needs-satisfy db cid "ambition" 20.0)
+            (println (str "  [❌해고] " cname " ← " co-name " (근태 " att "점, 연속결근 " consec "일)"))
+            nil))))))
+
+;; ── 재취업 (해고 후 빈 슬롯에 다른 클론이 입사 가능) ──────
+(defn attendance-rehire-check [db clones tick]
+  (if (not (= (% tick 90) 0))
+    nil
+    (map (fn [slot]
+      (company-assign-one db clones slot))
+      COMPANY-SLOT)))
+
+;; ── 전체 출퇴근 틱 (핵심 함수) ──────────────────────────
+(defn attendance-tick [db clones tick]
+  (let [vday    (floor (/ tick 30))
+        ;; 하루 시작 리셋
+        day-mod (% tick 30)
+        ;; 출근 타임: 틱 5~10 사이 (하루 시작 후 5~10틱 이내)
+        is-morning (and (>= day-mod 3) (<= day-mod 8))
+        ;; 퇴근 타임: 틱 20 이후
+        is-evening (>= day-mod 20)]
+    (do
+      (attendance-day-reset db tick)
+      (map (fn [member]
+        (let [cid     (* 1 (get member "clone_id"))
+              co-id   (* 1 (get member "company_id"))
+              co-name (get member "company_name")
+              status  (get member "today_status")
+              att     (* 1 (get member "attitude_score"))
+              clone   (nth (filter (fn [c] (= (* 1 (get c "id")) cid)) clones) 0)
+              cname   (if (= clone nil) (str "클론" cid) (get clone "name"))]
+          (cond
+            ;; 이미 퇴근/결근/해고면 스킵
+            (or (= status "done") (= status "absent") (= status "fired")) nil
+            ;; 출근 판단 (오전 타임 + 아직 안 옴)
+            (and is-morning (= status "none"))
+            (if (attendance-want-work? db cid)
+              (attendance-checkin db cid cname co-id co-name tick vday)
+              (attendance-absent  db cid cname co-id co-name tick vday))
+            ;; 조퇴 판단 (출근 중 + 퇴근 타임 전이어도 피곤하면)
+            (and (= status "working") (attendance-want-leave? db cid))
+            (attendance-checkout db cid cname co-id co-name tick vday "early")
+            ;; 정상 퇴근 (퇴근 타임)
+            (and is-evening (= status "working"))
+            (attendance-checkout db cid cname co-id co-name tick vday "normal")
+            true nil)))
+        (db_query db
+          "SELECT cm.clone_id, cm.company_id, cm.today_status, cm.attitude_score,
+                  co.name as company_name
+           FROM company_members cm
+           JOIN companies co ON cm.company_id=co.id
+           WHERE cm.is_fired=0" []))
+      ;; 해고 체크 (결근 연속 3일 or 근태 20점 미만)
+      (map (fn [member]
+        (let [cid     (* 1 (get member "clone_id"))
+              co-id   (* 1 (get member "company_id"))
+              co-name (get member "company_name")
+              clone   (nth (filter (fn [c] (= (* 1 (get c "id")) cid)) clones) 0)
+              cname   (if (= clone nil) (str "클론" cid) (get clone "name"))]
+          (attendance-fire-check db cid cname co-id co-name)))
+        (db_query db
+          "SELECT cm.clone_id, cm.company_id, co.name as company_name
+           FROM company_members cm
+           JOIN companies co ON cm.company_id=co.id
+           WHERE cm.is_fired=0" []))
+      ;; 해고 후 빈 슬롯 재취업
+      (attendance-rehire-check db clones tick)
+      nil)))
+
+;; ── 오늘 출퇴근 현황 조회 ────────────────────────────────
+(defn attendance-today [db]
+  (db_query db
+    "SELECT c.name, co.name as company, cm.today_status, cm.checkin_tick,
+            cm.checkout_tick, cm.attitude_score, cm.consecutive_absent, cm.days_worked
+     FROM company_members cm
+     JOIN clones c ON cm.clone_id=c.id
+     JOIN companies co ON cm.company_id=co.id
+     WHERE cm.is_fired=0
+     ORDER BY cm.today_status DESC" []))
+
+;; ── 최근 출퇴근 이벤트 ───────────────────────────────────
+(defn attendance-events-recent [db n]
+  (db_query db
+    "SELECT ca.event, ca.detail, ca.tick, c.name as clone_name, co.name as company_name
+     FROM company_attendance ca
+     JOIN clones c ON ca.clone_id=c.id
+     JOIN companies co ON ca.company_id=co.id
+     ORDER BY ca.id DESC LIMIT ?" [n]))

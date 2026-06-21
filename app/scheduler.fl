@@ -22,6 +22,7 @@
 (load "../lib/convenience-store.fl")
 (load "../lib/parttime-store.fl")
 (load "../lib/company-store.fl")
+(load "../lib/company-attendance.fl")
 (load "../lib/company-economy.fl")
 
 ;; ── 학교 단어 사용 마킹 + N-gram 학습 ──────────────
@@ -370,10 +371,11 @@
       (cvs-tick db clones (food-today (food-tick-count db)))
       ;; 알바 틱 (공고→지원→채용→근무→급여)
       (pt-tick db clones (food-tick-count db))
-      ;; 회사 틱 (출근 + 미팅 + 승진 + 퇴사)
+      ;; 회사 틱 (배치 + 출퇴근 + 미팅 + 승진)
       (company-ensure-tables db)
       (company-seed db)
       (company-assign db clones)
+      (attendance-tick db clones (food-tick-count db))
       (company-tick db clones (food-tick-count db))
       ;; 경제 틱 (원자재→생산→판매→월급→대출상환)
       (eco-ensure-tables db)
