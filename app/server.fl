@@ -72,6 +72,75 @@
   updated_at TEXT NOT NULL,
   UNIQUE(clone_id, item_id)
 )" [])
+(db_exec DB "CREATE TABLE IF NOT EXISTS game_balance_rules (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  description TEXT,
+  updated_at TEXT NOT NULL
+)" [])
+(map (fn [r]
+  (db_exec DB
+    "INSERT OR IGNORE INTO game_balance_rules(key,value,description,updated_at) VALUES(?,?,?,?)"
+    [(nth r 0) (nth r 1) (nth r 2) (now_iso)]))
+  [
+    ["manual_plan_cooldown_minutes" "10" "자동틱에서 같은 클론의 manual_plan을 다시 반영하기 전 대기 시간"]
+    ["parttime.convenience.income" "76960" "편의점 알바 1회 수입"]
+    ["parttime.convenience.fatigue" "12" "편의점 알바 피로 변화"]
+    ["parttime.convenience.joy" "-2" "편의점 알바 즐거움 변화"]
+    ["parttime.shopping.income" "76960" "쇼핑몰 알바 1회 수입"]
+    ["parttime.shopping.fatigue" "10" "쇼핑몰 알바 피로 변화"]
+    ["parttime.shopping.social_bonus" "2" "쇼핑몰 알바 사회성 보정"]
+    ["parttime.shopping.joy" "1" "쇼핑몰 알바 즐거움 변화"]
+    ["study.review.fatigue" "3" "복습 피로 변화"]
+    ["study.review.progress" "0.5" "복습 학습 진행률"]
+    ["study.review.focus_bonus" "1" "복습 집중 보정"]
+    ["study.quiz.fatigue" "6" "퀴즈 피로 변화"]
+    ["study.quiz.progress" "1.2" "퀴즈 학습 진행률"]
+    ["study.quiz.focus_bonus" "3" "퀴즈 집중 보정"]
+    ["study.intensive.fatigue" "15" "집중 학습 피로 변화"]
+    ["study.intensive.progress" "3.0" "집중 학습 진행률"]
+    ["study.intensive.focus_bonus" "8" "집중 학습 집중 보정"]
+    ["study.exam.fatigue" "12" "시험 피로 변화"]
+    ["study.exam.required_progress" "80" "시험 응시 필요 진행률"]
+    ["study.exam.focus_bonus" "5" "시험 집중 보정"]
+    ["life.rest.fatigue" "-20" "휴식 피로 변화"]
+    ["life.rest.joy" "3" "휴식 즐거움 변화"]
+    ["life.rest.rest_need" "-10" "휴식 욕구 변화"]
+    ["life.talk.fatigue" "3" "대화 피로 변화"]
+    ["life.talk.lonely" "-5" "대화 외로움 변화"]
+    ["life.talk.social_bonus" "1" "대화 사회성 보정"]
+    ["life.shopping.balance" "-5000" "생활 쇼핑 잔고 변화"]
+    ["life.shopping.joy" "8" "생활 쇼핑 즐거움 변화"]
+    ["life.free.joy" "1" "자유행동 즐거움 변화"]
+    ["life.free.curiosity" "1" "자유행동 호기심 변화"]
+    ["tool.sketchbook.creativity_bonus" "2" "스케치북 창의력 보정"]
+    ["tool.tablet.creativity_bonus" "3" "태블릿 창의력 보정"]
+    ["tool.laptop.focus_bonus" "3" "노트북 집중 보정"]
+    ["tool.workbook.focus_bonus" "2" "문제집 집중 보정"]
+    ["tool.workbook.fatigue" "1" "문제집 피로 변화"]
+    ["tool.ai_tutor.study_progress_bonus" "1.5" "AI 튜터 학습 진행률 보정"]
+    ["tool.ai_tutor.fatigue" "2" "AI 튜터 피로 변화"]
+    ["tool.microphone.social_bonus" "3" "마이크 사회성 보정"]
+    ["tool.shoes.stamina_bonus" "2" "운동화 체력 보정"]
+    ["tool.shoes.stress_bonus" "-1" "운동화 스트레스 보정"]
+    ["tool.snack.joy" "3" "간식 즐거움 변화"]
+    ["tool.diary.memory" "1" "일기장 기억 생성"]
+    ["tool.diary.stress_bonus" "-1" "일기장 스트레스 보정"]
+    ["item.equipment.durability_loss" "1" "장비 1회 사용 내구도 감소량"]
+    ["item.consumable.quantity_loss" "1" "소모품 1회 사용 수량 감소량"]
+    ["growth.focus_bonus.max" "100" "집중 보정 상한"]
+    ["growth.creativity_bonus.max" "100" "창의력 보정 상한"]
+    ["growth.social_bonus.max" "100" "사회성 보정 상한"]
+    ["growth.stamina_bonus.max" "100" "체력 보정 상한"]
+    ["growth.stress_bonus.min" "-50" "스트레스 보정 하한"]
+    ["growth.stress_bonus.max" "100" "스트레스 보정 상한"]
+    ["growth.study_progress_bonus.max" "100" "학습 진행률 보정 상한"]
+    ["balance.min" "0" "잔고 하한"]
+    ["fatigue.min" "0" "피로도 하한"]
+    ["fatigue.max" "100" "피로도 상한"]
+    ["need.min" "0" "욕구 하한"]
+    ["need.max" "100" "욕구 상한"]
+  ])
 (map (fn [it]
   (db_exec DB
     "INSERT OR IGNORE INTO game_items(item_id,name,category,price,effect_json,description) VALUES(?,?,?,?,?,?)"
@@ -511,6 +580,32 @@
       (not (= q "")) q
       fallback)))
 
+(defn balance-rule-get [key fallback]
+  (let [rows (db_query DB "SELECT value FROM game_balance_rules WHERE key=?" [key])]
+    (if (> (length rows) 0)
+      (char-text (get (nth rows 0) "value") fallback)
+      fallback)))
+
+(defn balance-rule-number [key fallback]
+  (let [v (balance-rule-get key nil)]
+    (if (or (= v nil) (= v ""))
+      fallback
+      (let [n (str-to-num (str v))]
+        (if (= n nil) fallback n)))))
+
+(defn balance-rule-set [key value description]
+  (do
+    (db_exec DB
+      "INSERT INTO game_balance_rules(key,value,description,updated_at)
+       VALUES(?,?,?,?)
+       ON CONFLICT(key) DO UPDATE SET value=excluded.value, description=excluded.description, updated_at=excluded.updated_at"
+      [key value description (now_iso)])
+    (let [rows (db_query DB "SELECT key,value,description,updated_at FROM game_balance_rules WHERE key=?" [key])]
+      (if (> (length rows) 0) (nth rows 0) {"key" key "value" value "description" description}))))
+
+(defn game-rule-delta [m]
+  (merge {"rule_source" "game_balance_rules"} m))
+
 (defn persona-label [persona]
   (cond
     (= persona "GUARDIAN") "가디언"
@@ -615,17 +710,17 @@
       [clone-id (now_iso)])
     (cond
       (= key "study_progress_bonus")
-        (db_exec DB "UPDATE clone_game_growth SET study_progress_bonus=study_progress_bonus+?, updated_at=? WHERE clone_id=?" [amount (now_iso) clone-id])
+        (db_exec DB "UPDATE clone_game_growth SET study_progress_bonus=MIN(?, study_progress_bonus+?), updated_at=? WHERE clone_id=?" [(balance-rule-number "growth.study_progress_bonus.max" 100) amount (now_iso) clone-id])
       (= key "focus_bonus")
-        (db_exec DB "UPDATE clone_game_growth SET focus_bonus=focus_bonus+?, updated_at=? WHERE clone_id=?" [amount (now_iso) clone-id])
+        (db_exec DB "UPDATE clone_game_growth SET focus_bonus=MIN(?, focus_bonus+?), updated_at=? WHERE clone_id=?" [(balance-rule-number "growth.focus_bonus.max" 100) amount (now_iso) clone-id])
       (= key "creativity_bonus")
-        (db_exec DB "UPDATE clone_game_growth SET creativity_bonus=creativity_bonus+?, updated_at=? WHERE clone_id=?" [amount (now_iso) clone-id])
+        (db_exec DB "UPDATE clone_game_growth SET creativity_bonus=MIN(?, creativity_bonus+?), updated_at=? WHERE clone_id=?" [(balance-rule-number "growth.creativity_bonus.max" 100) amount (now_iso) clone-id])
       (= key "social_bonus")
-        (db_exec DB "UPDATE clone_game_growth SET social_bonus=social_bonus+?, updated_at=? WHERE clone_id=?" [amount (now_iso) clone-id])
+        (db_exec DB "UPDATE clone_game_growth SET social_bonus=MIN(?, social_bonus+?), updated_at=? WHERE clone_id=?" [(balance-rule-number "growth.social_bonus.max" 100) amount (now_iso) clone-id])
       (= key "stamina_bonus")
-        (db_exec DB "UPDATE clone_game_growth SET stamina_bonus=stamina_bonus+?, updated_at=? WHERE clone_id=?" [amount (now_iso) clone-id])
+        (db_exec DB "UPDATE clone_game_growth SET stamina_bonus=MIN(?, stamina_bonus+?), updated_at=? WHERE clone_id=?" [(balance-rule-number "growth.stamina_bonus.max" 100) amount (now_iso) clone-id])
       (= key "stress_bonus")
-        (db_exec DB "UPDATE clone_game_growth SET stress_bonus=stress_bonus+?, updated_at=? WHERE clone_id=?" [amount (now_iso) clone-id])
+        (db_exec DB "UPDATE clone_game_growth SET stress_bonus=MAX(?, MIN(?, stress_bonus+?)), updated_at=? WHERE clone_id=?" [(balance-rule-number "growth.stress_bonus.min" -50) (balance-rule-number "growth.stress_bonus.max" 100) amount (now_iso) clone-id])
       true nil)
     (game-growth-get clone-id)))
 
@@ -712,12 +807,13 @@
         (let [row (nth rows 0)
               before-q (char-num (get row "quantity") 0)
               before-d (char-num (get row "durability") 100)
-              use-dur (if (game-consumable? item-id) 0 1)]
+              use-dur (if (game-consumable? item-id) 0 (balance-rule-number "item.equipment.durability_loss" 1))
+              use-qty (if (game-consumable? item-id) (balance-rule-number "item.consumable.quantity_loss" 1) 0)]
           (do
             (if (game-consumable? item-id)
               (db_exec DB
-                "UPDATE clone_inventory SET quantity=MAX(0,quantity-1), updated_at=? WHERE clone_id=? AND item_id=?"
-                [(now_iso) cid item-id])
+                "UPDATE clone_inventory SET quantity=MAX(0,quantity-?), updated_at=? WHERE clone_id=? AND item_id=?"
+                [use-qty (now_iso) cid item-id])
               (db_exec DB
                 "UPDATE clone_inventory SET durability=MAX(0,durability-?), updated_at=? WHERE clone_id=? AND item_id=?"
                 [use-dur (now_iso) cid item-id]))
@@ -737,29 +833,34 @@
       (or (= mode nil) (= mode "") (= mode "none")) nil
       (= mode "exam")
         (let [summary (game-study-summary cid)
-              progress (char-num (get summary "progress") 0)]
-          (if (< progress 80)
+              progress (char-num (get summary "progress") 0)
+              required (balance-rule-number "study.exam.required_progress" 80)
+              fat (balance-rule-number "study.exam.fatigue" 12)
+              focus (balance-rule-number "study.exam.focus_bonus" 5)]
+          (if (< progress required)
             (do
-              (game-log-add cid "study" mode "시험 응시 실패" {"study_progress" 0 "fatigue" 0 "error" "STUDY_LOCKED"})
-              (game-event "study" (str cname " 시험 응시 조건이 부족합니다.") [(game-delta "필요 진행률" "80%")]))
+              (game-log-add cid "study" mode "시험 응시 실패" (game-rule-delta {"study_progress" 0 "fatigue" 0 "required_progress" required "error" "STUDY_LOCKED"}))
+              (game-event "study" (str cname " 시험 응시 조건이 부족합니다.") [(game-delta "필요 진행률" (str required "%"))]))
             (do
               (let [fat-before (game-fatigue-get cid)
                     prog-before (char-num (get (game-study-summary cid) "progress") 0)]
                 (do
-                  (fatigue-add DB cid 12)
+                  (fatigue-add DB cid fat)
                   (db_exec DB "UPDATE school_log SET mastery_recent=MIN(99.0, mastery_recent+5.0), quiz_count=quiz_count+1 WHERE clone_id=? AND graduated=0" [cid])
                   (game-growth-add cid "study_progress_bonus" 5.0)
+                  (game-growth-add cid "focus_bonus" focus)
                   (let [fat-after (game-fatigue-get cid)
                         prog-after (char-num (get (game-study-summary cid) "progress") 0)]
-                    (game-log-add cid "study" mode "시험 응시 완료" {
+                    (game-log-add cid "study" mode "시험 응시 완료" (game-rule-delta {
                       "study_progress" (game-change prog-before prog-after)
                       "study_progress_bonus" 5.0
-                      "fatigue" (game-change fat-before fat-after)}))))
-              (game-event "study" (str cname " 시험을 진행했습니다.") [(game-delta "진행률" "+5%") (game-delta "피로도" "+12")]))))
+                      "focus_bonus" focus
+                      "fatigue" (game-change fat-before fat-after)})))))
+              (game-event "study" (str cname " 시험을 진행했습니다.") [(game-delta "진행률" "+5%") (game-delta "피로도" (str "+" fat))]))))
       true
-        (let [fat (cond (= mode "review") 3 (= mode "quiz") 6 (= mode "intensive") 15 0)
-              focus (cond (= mode "review") 1 (= mode "quiz") 3 (= mode "intensive") 8 0)
-              prog (cond (= mode "review") 0.5 (= mode "quiz") 1.2 (= mode "intensive") 3.0 0)
+        (let [fat (balance-rule-number (str "study." mode ".fatigue") (cond (= mode "review") 3 (= mode "quiz") 6 (= mode "intensive") 15 0))
+              focus (balance-rule-number (str "study." mode ".focus_bonus") (cond (= mode "review") 1 (= mode "quiz") 3 (= mode "intensive") 8 0))
+              prog (balance-rule-number (str "study." mode ".progress") (cond (= mode "review") 0.5 (= mode "quiz") 1.2 (= mode "intensive") 3.0 0))
               fat-before (game-fatigue-get cid)
               prog-before (char-num (get (game-study-summary cid) "progress") 0)]
           (do
@@ -769,12 +870,12 @@
             (game-growth-add cid "focus_bonus" focus)
             (let [fat-after (game-fatigue-get cid)
                   prog-after (char-num (get (game-study-summary cid) "progress") 0)]
-              (game-log-add cid "study" mode "학습 계획 실행" {
+              (game-log-add cid "study" mode "학습 계획 실행" (game-rule-delta {
                 "study_progress" (game-change prog-before prog-after)
                 "study_progress_bonus" prog
                 "fatigue" (game-change fat-before fat-after)
                 "focus_bonus" focus}))
-            (game-event "study" (str cname " 학습을 진행했습니다.") [(game-delta "진행률" (str "+" prog "%")) (game-delta "피로도" (str "+" fat))]))))))
+            (game-event "study" (str cname " 학습을 진행했습니다.") [(game-delta "진행률" (str "+" prog "%")) (game-delta "피로도" (str "+" fat))])))))))
 
 (defn game-parttime-apply [clone plan]
   (let [cid (* 1 (get clone "id"))
@@ -783,38 +884,49 @@
     (cond
       (or (= job nil) (= job "") (= job "none")) nil
       (= job "convenience")
-        (let [bal-before (game-balance-get cid)
+        (let [income (balance-rule-number "parttime.convenience.income" 76960)
+              fat (balance-rule-number "parttime.convenience.fatigue" 12)
+              joy (balance-rule-number "parttime.convenience.joy" -2)
+              bal-before (game-balance-get cid)
               fat-before (game-fatigue-get cid)]
         (do
-          (db_exec DB "UPDATE clones SET balance=balance+? WHERE id=?" [76960 cid])
-          (game-bank-log-add cid "parttime_income" 76960 "편의점 알바 수입")
-          (fatigue-add DB cid 12)
-          (needs-satisfy DB cid "fun" 2)
+          (db_exec DB "UPDATE clones SET balance=balance+? WHERE id=?" [income cid])
+          (game-bank-log-add cid "parttime_income" income "편의점 알바 수입")
+          (fatigue-add DB cid fat)
+          (if (< joy 0) (needs-satisfy DB cid "fun" (* -1 joy)) (needs-raise DB cid "fun" joy))
           (let [bal-after (game-balance-get cid)
                 fat-after (game-fatigue-get cid)]
-            (game-log-add cid "parttime" job "편의점 알바 실행" {
+            (game-log-add cid "parttime" job "편의점 알바 실행" (game-rule-delta {
               "balance" (game-change bal-before bal-after)
               "fatigue" (game-change fat-before fat-after)
-              "joy" -2}))
-          (game-event "parttime" (str cname " 편의점 알바를 했습니다.") [(game-delta "잔고" "+76,960원") (game-delta "피로도" "+12")])))
+              "parttime_income" income
+              "fatigue_delta" fat
+              "joy" joy})))
+          (game-event "parttime" (str cname " 편의점 알바를 했습니다.") [(game-delta "잔고" (str "+" income "원")) (game-delta "피로도" (str "+" fat))])))
       (= job "shopping")
-        (let [bal-before (game-balance-get cid)
+        (let [income (balance-rule-number "parttime.shopping.income" 76960)
+              fat (balance-rule-number "parttime.shopping.fatigue" 10)
+              social (balance-rule-number "parttime.shopping.social_bonus" 2)
+              joy (balance-rule-number "parttime.shopping.joy" 1)
+              bal-before (game-balance-get cid)
               fat-before (game-fatigue-get cid)]
         (do
-          (db_exec DB "UPDATE clones SET balance=balance+? WHERE id=?" [76960 cid])
-          (game-bank-log-add cid "parttime_income" 76960 "쇼핑몰 알바 수입")
-          (fatigue-add DB cid 10)
+          (db_exec DB "UPDATE clones SET balance=balance+? WHERE id=?" [income cid])
+          (game-bank-log-add cid "parttime_income" income "쇼핑몰 알바 수입")
+          (fatigue-add DB cid fat)
           (needs-satisfy DB cid "loneliness" 2)
-          (needs-raise DB cid "fun" 1)
-          (game-growth-add cid "social_bonus" 2)
+          (if (< joy 0) (needs-satisfy DB cid "fun" (* -1 joy)) (needs-raise DB cid "fun" joy))
+          (game-growth-add cid "social_bonus" social)
           (let [bal-after (game-balance-get cid)
                 fat-after (game-fatigue-get cid)]
-            (game-log-add cid "parttime" job "쇼핑몰 알바 실행" {
+            (game-log-add cid "parttime" job "쇼핑몰 알바 실행" (game-rule-delta {
               "balance" (game-change bal-before bal-after)
               "fatigue" (game-change fat-before fat-after)
-              "social_bonus" 2
-              "joy" 1}))
-          (game-event "parttime" (str cname " 쇼핑몰 알바를 했습니다.") [(game-delta "잔고" "+76,960원") (game-delta "피로도" "+10")])))
+              "parttime_income" income
+              "fatigue_delta" fat
+              "social_bonus" social
+              "joy" joy})))
+          (game-event "parttime" (str cname " 쇼핑몰 알바를 했습니다.") [(game-delta "잔고" (str "+" income "원")) (game-delta "피로도" (str "+" fat))])))
       true nil)))
 
 (defn game-work-apply [clone plan]
@@ -834,44 +946,55 @@
     (cond
       (or (= action nil) (= action "") (= action "none")) nil
       (= action "rest")
-        (let [fat-before (game-fatigue-get cid)]
+        (let [fat (balance-rule-number "life.rest.fatigue" -20)
+              joy (balance-rule-number "life.rest.joy" 3)
+              rest-need (balance-rule-number "life.rest.rest_need" -10)
+              fat-before (game-fatigue-get cid)]
         (do
-          (fatigue-add DB cid -20)
-          (needs-raise DB cid "fun" 3)
-          (needs-satisfy DB cid "rest" 20)
+          (fatigue-add DB cid fat)
+          (if (< joy 0) (needs-satisfy DB cid "fun" (* -1 joy)) (needs-raise DB cid "fun" joy))
+          (if (< rest-need 0) (needs-satisfy DB cid "rest" (* -1 rest-need)) (needs-raise DB cid "rest" rest-need))
           (let [fat-after (game-fatigue-get cid)]
-            (game-log-add cid "life" action "휴식 실행" {
+            (game-log-add cid "life" action "휴식 실행" (game-rule-delta {
               "fatigue" (game-change fat-before fat-after)
-              "joy" 3
-              "rest" -20}))
-          (game-event "life" (str cname " 휴식했습니다.") [(game-delta "피로도" "-20") (game-delta "즐거움" "+3")])))
+              "fatigue_delta" fat
+              "joy" joy
+              "rest" rest-need})))
+          (game-event "life" (str cname " 휴식했습니다.") [(game-delta "피로도" (str fat)) (game-delta "즐거움" (str "+" joy))])))
       (= action "talk")
-        (let [fat-before (game-fatigue-get cid)]
+        (let [fat (balance-rule-number "life.talk.fatigue" 3)
+              lonely (balance-rule-number "life.talk.lonely" -5)
+              social (balance-rule-number "life.talk.social_bonus" 1)
+              fat-before (game-fatigue-get cid)]
         (do
-          (fatigue-add DB cid 3)
-          (needs-satisfy DB cid "loneliness" 8)
-          (game-growth-add cid "social_bonus" 1)
+          (fatigue-add DB cid fat)
+          (if (< lonely 0) (needs-satisfy DB cid "loneliness" (* -1 lonely)) (needs-raise DB cid "loneliness" lonely))
+          (game-growth-add cid "social_bonus" social)
           (db_insert DB "clone_memories" {"clone_id" cid "target_id" 0 "event_type" "game-talk" "weight" 3 "detail" "게임 조작으로 대화를 나눴다." "created_at" (now_iso)})
           (let [fat-after (game-fatigue-get cid)]
-            (game-log-add cid "life" action "대화 실행" {
+            (game-log-add cid "life" action "대화 실행" (game-rule-delta {
               "fatigue" (game-change fat-before fat-after)
               "social" 5
-              "social_bonus" 1
-              "loneliness" -8
-              "memory" 1}))
-          (game-event "life" (str cname " 대화를 나눴습니다.") [(game-delta "사회성" "+5") (game-delta "외로움" "-8")])))
+              "social_bonus" social
+              "loneliness" lonely
+              "memory" 1})))
+          (game-event "life" (str cname " 대화를 나눴습니다.") [(game-delta "사회성" (str "+" social)) (game-delta "외로움" (str lonely))])))
       (= action "shopping")
-        (let [bal-before (game-balance-get cid)]
+        (let [bal (balance-rule-number "life.shopping.balance" -5000)
+              joy (balance-rule-number "life.shopping.joy" 8)
+              cost (* -1 bal)
+              bal-before (game-balance-get cid)]
         (do
-          (db_exec DB "UPDATE clones SET balance=MAX(0,balance-5000) WHERE id=?" [cid])
-          (game-bank-log-add cid "shopping" -5000 "생활 행동: 쇼핑")
-          (game-shop-log-add cid "게임 쇼핑" 5000 "생활 쇼핑")
-          (needs-raise DB cid "fun" 8)
+          (db_exec DB "UPDATE clones SET balance=MAX(?,balance+?) WHERE id=?" [(balance-rule-number "balance.min" 0) bal cid])
+          (game-bank-log-add cid "shopping" bal "생활 행동: 쇼핑")
+          (game-shop-log-add cid "게임 쇼핑" cost "생활 쇼핑")
+          (if (< joy 0) (needs-satisfy DB cid "fun" (* -1 joy)) (needs-raise DB cid "fun" joy))
           (let [bal-after (game-balance-get cid)]
-            (game-log-add cid "life" action "쇼핑 실행" {
+            (game-log-add cid "life" action "쇼핑 실행" (game-rule-delta {
               "balance" (game-change bal-before bal-after)
-              "joy" 8}))
-          (game-event "life" (str cname " 쇼핑했습니다.") [(game-delta "잔고" "-5,000원") (game-delta "즐거움" "+8")])))
+              "balance_delta" bal
+              "joy" joy})))
+          (game-event "life" (str cname " 쇼핑했습니다.") [(game-delta "잔고" (str bal "원")) (game-delta "즐거움" (str "+" joy))])))
       (= action "interview")
         (do
           (db_insert DB "clone_memories" {"clone_id" cid "target_id" 0 "event_type" "interview" "weight" 5 "detail" (str cname " 게임 조작 인터뷰: " (if (= (get clone "personality") "CREATOR") "나는 만들기 위해 태어났다." "오늘의 나를 기록했다.")) "created_at" (now_iso)})
@@ -880,10 +1003,13 @@
       (= action "free")
         (do
           (fatigue-add DB cid 1)
-          (needs-raise DB cid "fun" 1)
-          (needs-raise DB cid "curiosity" 1)
-          (game-log-add cid "life" action "자유행동 실행" {"fatigue" 1 "joy" 1 "curiosity" 1})
-          (game-event "life" (str cname " 자유행동을 했습니다.") [(game-delta "즐거움" "+1") (game-delta "호기심" "+1")]))
+          (let [joy (balance-rule-number "life.free.joy" 1)
+                curiosity (balance-rule-number "life.free.curiosity" 1)]
+            (do
+              (needs-raise DB cid "fun" joy)
+              (needs-raise DB cid "curiosity" curiosity)
+              (game-log-add cid "life" action "자유행동 실행" (game-rule-delta {"fatigue" 1 "joy" joy "curiosity" curiosity}))
+              (game-event "life" (str cname " 자유행동을 했습니다.") [(game-delta "즐거움" (str "+" joy)) (game-delta "호기심" (str "+" curiosity))]))))
       true nil)))
 
 (defn game-tool-apply [clone plan source]
@@ -891,118 +1017,93 @@
         cname (get clone "name")
         tool (get plan "tool_id")
         tool-name (game-tool-name tool)]
-    (cond
-      (or (= tool nil) (= tool "") (= tool "none")) nil
-      true
-        (let [inv (game-inventory-use cid tool source)]
-          (if (= (get inv "ok") false)
-            (do
-              (game-log-add cid "tool_error" tool (get inv "message") {"tool_id" tool "source" source "error" (get inv "code")})
-              (game-event "tool" (str cname " " (get inv "message")) [(game-delta "도구" (get inv "code"))]))
-            (cond
-      (= tool "sketchbook")
-        (do
-          (game-growth-add cid "creativity_bonus" 2)
-          (game-log-add cid "tool" tool "도구 사용: 스케치북" {"tool_id" tool "source" source "creativity_bonus" 2 "quantity" (get inv "quantity") "durability" (get inv "durability")})
-          (game-event "tool" (str cname " 스케치북을 사용했습니다.") [(game-delta "창의력 보정" "+2")]))
-      (= tool "tablet")
-        (do
-          (game-growth-add cid "creativity_bonus" 3)
-          (game-log-add cid "tool" tool "도구 사용: 태블릿" {
-              "tool_id" tool
-              "source" source
-              "creativity_bonus" 3
-              "quantity" (get inv "quantity")
-              "durability" (get inv "durability")})
-          (game-event "tool" (str cname " 태블릿을 사용했습니다.") [(game-delta "창의력 보정" "+3")]))
-      (= tool "laptop")
-        (do
-          (game-growth-add cid "focus_bonus" 3)
-          (game-log-add cid "tool" tool "도구 사용: 노트북" {"tool_id" tool "source" source "focus_bonus" 3 "quantity" (get inv "quantity") "durability" (get inv "durability")})
-          (game-event "tool" (str cname " 노트북을 사용했습니다.") [(game-delta "집중 보정" "+3")]))
-      (= tool "workbook")
-        (let [fat-before (game-fatigue-get cid)]
-        (do
-          (fatigue-add DB cid 1)
-          (game-growth-add cid "focus_bonus" 2)
-          (let [fat-after (game-fatigue-get cid)]
-            (game-log-add cid "tool" tool "도구 사용: 문제집" {
-              "tool_id" tool
-              "source" source
-              "focus_bonus" 2
-              "fatigue" (game-change fat-before fat-after)
-              "quantity" (get inv "quantity")
-              "durability" (get inv "durability")}))
-          (game-event "tool" (str cname " 문제집을 사용했습니다.") [(game-delta "집중 보정" "+2") (game-delta "피로도" "+1")])))
-      (= tool "ai_tutor")
-        (let [fat-before (game-fatigue-get cid)
-              prog-before (char-num (get (game-study-summary cid) "progress") 0)]
-        (do
-          (fatigue-add DB cid 2)
-          (db_exec DB "UPDATE school_log SET mastery_recent=MIN(99.0, mastery_recent+1.5) WHERE clone_id=? AND graduated=0" [cid])
-          (game-growth-add cid "study_progress_bonus" 1.5)
-          (let [fat-after (game-fatigue-get cid)
-                prog-after (char-num (get (game-study-summary cid) "progress") 0)]
-            (game-log-add cid "tool" tool "도구 사용: AI 튜터" {
-              "tool_id" tool
-              "source" source
-              "study_progress" (game-change prog-before prog-after)
-              "study_progress_bonus" 1.5
-              "fatigue" (game-change fat-before fat-after)
-              "quantity" (get inv "quantity")
-              "durability" (get inv "durability")}))
-          (game-event "tool" (str cname " AI 튜터를 사용했습니다.") [(game-delta "도구 보정" "+1.5%") (game-delta "피로도" "+2")])))
-      (= tool "microphone")
-        (do
-          (game-growth-add cid "social_bonus" 3)
-          (game-log-add cid "tool" tool "도구 사용: 마이크" {"tool_id" tool "source" source "social_bonus" 3 "quantity" (get inv "quantity") "durability" (get inv "durability")})
-          (game-event "tool" (str cname " 마이크를 사용했습니다.") [(game-delta "사회성 보정" "+3")]))
-      (= tool "shoes")
-        (let [fat-before (game-fatigue-get cid)]
-        (do
-          (fatigue-add DB cid -1)
-          (game-growth-add cid "stamina_bonus" 2)
-          (game-growth-add cid "stress_bonus" -1)
-          (let [fat-after (game-fatigue-get cid)]
-            (game-log-add cid "tool" tool "도구 사용: 운동화" {
-              "tool_id" tool
-              "source" source
-              "stamina_bonus" 2
-              "stress_bonus" -1
-              "fatigue" (game-change fat-before fat-after)
-              "quantity" (get inv "quantity")
-              "durability" (get inv "durability")}))
-          (game-event "tool" (str cname " 운동화를 사용했습니다.") [(game-delta "체력 보정" "+2") (game-delta "스트레스" "-1")])))
-      (= tool "snack")
-        (do
-          (needs-raise DB cid "fun" 3)
-          (game-log-add cid "tool" tool "도구 사용: 간식" {
-              "tool_id" tool
-              "source" source
-              "joy" 3
-              "quantity" (get inv "quantity")
-              "durability" (get inv "durability")})
-          (game-event "tool" (str cname " 간식을 사용했습니다.") [(game-delta "즐거움" "+3")]))
-      (= tool "diary")
-        (let [fat-before (game-fatigue-get cid)]
-        (do
-          (fatigue-add DB cid -1)
-          (game-growth-add cid "stress_bonus" -1)
-          (db_insert DB "clone_memories" {"clone_id" cid "target_id" 0 "event_type" "diary" "weight" 2 "detail" "오늘의 도구: 일기장을 사용해 하루를 기록했다." "created_at" (now_iso)})
-          (let [fat-after (game-fatigue-get cid)]
-            (game-log-add cid "tool" tool "도구 사용: 일기장" {
-              "tool_id" tool
-              "source" source
-              "memory" 1
-              "stress_bonus" -1
-              "fatigue" (game-change fat-before fat-after)
-              "quantity" (get inv "quantity")
-              "durability" (get inv "durability")}))
-          (game-event "tool" (str cname " 일기장에 하루를 기록했습니다.") [(game-delta "기억" "+1") (game-delta "스트레스" "-1")])))
-      true
-        (do
-          (game-log-add cid "tool" tool (str "도구 사용: " tool-name) {"tool_id" tool "source" source "quantity" (get inv "quantity") "durability" (get inv "durability")})
-          (game-event "tool" (str cname " " tool-name "을 사용했습니다.") [(game-delta "도구" tool-name)]))))))))
+    (if (or (= tool nil) (= tool "") (= tool "none"))
+      nil
+      (let [inv (game-inventory-use cid tool source)]
+        (if (= (get inv "ok") false)
+          (do
+            (game-log-add cid "tool_error" tool (get inv "message") (game-rule-delta {"tool_id" tool "source" source "error" (get inv "code")}))
+            (game-event "tool" (str cname " " (get inv "message")) [(game-delta "도구" (get inv "code"))]))
+          (cond
+            (= tool "sketchbook")
+              (let [bonus (balance-rule-number "tool.sketchbook.creativity_bonus" 2)]
+                (do
+                  (game-growth-add cid "creativity_bonus" bonus)
+                  (game-log-add cid "tool" tool "도구 사용: 스케치북" (game-rule-delta {"tool_id" tool "source" source "creativity_bonus" bonus "quantity" (get inv "quantity") "durability" (get inv "durability")}))
+                  (game-event "tool" (str cname " 스케치북을 사용했습니다.") [(game-delta "창의력 보정" (str "+" bonus))])))
+            (= tool "tablet")
+              (let [bonus (balance-rule-number "tool.tablet.creativity_bonus" 3)]
+                (do
+                  (game-growth-add cid "creativity_bonus" bonus)
+                  (game-log-add cid "tool" tool "도구 사용: 태블릿" (game-rule-delta {"tool_id" tool "source" source "creativity_bonus" bonus "quantity" (get inv "quantity") "durability" (get inv "durability")}))
+                  (game-event "tool" (str cname " 태블릿을 사용했습니다.") [(game-delta "창의력 보정" (str "+" bonus))])))
+            (= tool "laptop")
+              (let [bonus (balance-rule-number "tool.laptop.focus_bonus" 3)]
+                (do
+                  (game-growth-add cid "focus_bonus" bonus)
+                  (game-log-add cid "tool" tool "도구 사용: 노트북" (game-rule-delta {"tool_id" tool "source" source "focus_bonus" bonus "quantity" (get inv "quantity") "durability" (get inv "durability")}))
+                  (game-event "tool" (str cname " 노트북을 사용했습니다.") [(game-delta "집중 보정" (str "+" bonus))])))
+            (= tool "workbook")
+              (let [fat (balance-rule-number "tool.workbook.fatigue" 1)
+                    bonus (balance-rule-number "tool.workbook.focus_bonus" 2)
+                    fat-before (game-fatigue-get cid)]
+                (do
+                  (fatigue-add DB cid fat)
+                  (game-growth-add cid "focus_bonus" bonus)
+                  (let [fat-after (game-fatigue-get cid)]
+                    (game-log-add cid "tool" tool "도구 사용: 문제집" (game-rule-delta {"tool_id" tool "source" source "focus_bonus" bonus "fatigue" (game-change fat-before fat-after) "quantity" (get inv "quantity") "durability" (get inv "durability")})))
+                  (game-event "tool" (str cname " 문제집을 사용했습니다.") [(game-delta "집중 보정" (str "+" bonus)) (game-delta "피로도" (str "+" fat))])))
+            (= tool "ai_tutor")
+              (let [fat (balance-rule-number "tool.ai_tutor.fatigue" 2)
+                    bonus (balance-rule-number "tool.ai_tutor.study_progress_bonus" 1.5)
+                    fat-before (game-fatigue-get cid)
+                    prog-before (char-num (get (game-study-summary cid) "progress") 0)]
+                (do
+                  (fatigue-add DB cid fat)
+                  (db_exec DB "UPDATE school_log SET mastery_recent=MIN(99.0, mastery_recent+?) WHERE clone_id=? AND graduated=0" [bonus cid])
+                  (game-growth-add cid "study_progress_bonus" bonus)
+                  (let [fat-after (game-fatigue-get cid)
+                        prog-after (char-num (get (game-study-summary cid) "progress") 0)]
+                    (game-log-add cid "tool" tool "도구 사용: AI 튜터" (game-rule-delta {"tool_id" tool "source" source "study_progress" (game-change prog-before prog-after) "study_progress_bonus" bonus "fatigue" (game-change fat-before fat-after) "quantity" (get inv "quantity") "durability" (get inv "durability")})))
+                  (game-event "tool" (str cname " AI 튜터를 사용했습니다.") [(game-delta "도구 보정" (str "+" bonus "%")) (game-delta "피로도" (str "+" fat))])))
+            (= tool "microphone")
+              (let [bonus (balance-rule-number "tool.microphone.social_bonus" 3)]
+                (do
+                  (game-growth-add cid "social_bonus" bonus)
+                  (game-log-add cid "tool" tool "도구 사용: 마이크" (game-rule-delta {"tool_id" tool "source" source "social_bonus" bonus "quantity" (get inv "quantity") "durability" (get inv "durability")}))
+                  (game-event "tool" (str cname " 마이크를 사용했습니다.") [(game-delta "사회성 보정" (str "+" bonus))])))
+            (= tool "shoes")
+              (let [stamina (balance-rule-number "tool.shoes.stamina_bonus" 2)
+                    stress (balance-rule-number "tool.shoes.stress_bonus" -1)
+                    fat-before (game-fatigue-get cid)]
+                (do
+                  (fatigue-add DB cid -1)
+                  (game-growth-add cid "stamina_bonus" stamina)
+                  (game-growth-add cid "stress_bonus" stress)
+                  (let [fat-after (game-fatigue-get cid)]
+                    (game-log-add cid "tool" tool "도구 사용: 운동화" (game-rule-delta {"tool_id" tool "source" source "stamina_bonus" stamina "stress_bonus" stress "fatigue" (game-change fat-before fat-after) "quantity" (get inv "quantity") "durability" (get inv "durability")})))
+                  (game-event "tool" (str cname " 운동화를 사용했습니다.") [(game-delta "체력 보정" (str "+" stamina)) (game-delta "스트레스" (str stress))])))
+            (= tool "snack")
+              (let [joy (balance-rule-number "tool.snack.joy" 3)]
+                (do
+                  (if (< joy 0) (needs-satisfy DB cid "fun" (* -1 joy)) (needs-raise DB cid "fun" joy))
+                  (game-log-add cid "tool" tool "도구 사용: 간식" (game-rule-delta {"tool_id" tool "source" source "joy" joy "quantity" (get inv "quantity") "durability" (get inv "durability")}))
+                  (game-event "tool" (str cname " 간식을 사용했습니다.") [(game-delta "즐거움" (str "+" joy))])))
+            (= tool "diary")
+              (let [memory (balance-rule-number "tool.diary.memory" 1)
+                    stress (balance-rule-number "tool.diary.stress_bonus" -1)
+                    fat-before (game-fatigue-get cid)]
+                (do
+                  (fatigue-add DB cid -1)
+                  (game-growth-add cid "stress_bonus" stress)
+                  (db_insert DB "clone_memories" {"clone_id" cid "target_id" 0 "event_type" "diary" "weight" 2 "detail" "오늘의 도구: 일기장을 사용해 하루를 기록했다." "created_at" (now_iso)})
+                  (let [fat-after (game-fatigue-get cid)]
+                    (game-log-add cid "tool" tool "도구 사용: 일기장" (game-rule-delta {"tool_id" tool "source" source "memory" memory "stress_bonus" stress "fatigue" (game-change fat-before fat-after) "quantity" (get inv "quantity") "durability" (get inv "durability")})))
+                  (game-event "tool" (str cname " 일기장에 하루를 기록했습니다.") [(game-delta "기억" (str "+" memory)) (game-delta "스트레스" (str stress))])))
+            true
+              (do
+                (game-log-add cid "tool" tool (str "도구 사용: " tool-name) (game-rule-delta {"tool_id" tool "source" source "quantity" (get inv "quantity") "durability" (get inv "durability")}))
+                (game-event "tool" (str cname " " tool-name "을 사용했습니다.") [(game-delta "도구" tool-name)]))))))))
 
 (defn game-run-manual-plan [clone-id source]
   (let [cid (game-int clone-id 0)
@@ -1038,10 +1139,10 @@
     (if (> (length rows) 0) (* 1 (get (nth rows 0) "c")) 0)))
 
 (defn game-auto-plan-ready? [clone-id]
-  (= (game-recent-log-count clone-id "manual_auto_tick" 10) 0))
+  (= (game-recent-log-count clone-id "manual_auto_tick" (balance-rule-number "manual_plan_cooldown_minutes" 10)) 0))
 
 (defn game-auto-skip-log-ready? [clone-id]
-  (= (game-recent-log-count clone-id "plan_skipped_cooldown" 10) 0))
+  (= (game-recent-log-count clone-id "plan_skipped_cooldown" (balance-rule-number "manual_plan_cooldown_minutes" 10)) 0))
 
 (defn game-run-manual-plan-source [clone-id source]
   (let [cid (game-int clone-id 0)
@@ -1075,7 +1176,7 @@
               (game-run-manual-plan-source cid "auto_tick"))
             (do
               (if (game-auto-skip-log-ready? cid)
-                (game-log-add cid "plan_skipped_cooldown" "manual_plan" "계획 쿨다운 스킵" {"source" "auto_tick" "cooldown_minutes" 10})
+                (game-log-add cid "plan_skipped_cooldown" "manual_plan" "계획 쿨다운 스킵" (game-rule-delta {"source" "auto_tick" "cooldown_minutes" (balance-rule-number "manual_plan_cooldown_minutes" 10)}))
                 nil)
               [])))))
       clones))))
@@ -1542,6 +1643,23 @@
       "school" (game-study-summary cid)
       "growth" (game-growth-get cid)
       "history" (get (game-history-for cid 20) "logs")})))
+
+(defn handle-game-balance-rules [req]
+  (let [rows (db_query DB "SELECT key,value,description,updated_at FROM game_balance_rules ORDER BY key" [])]
+    (server_json {"ok" true "rules" rows})))
+
+(defn handle-game-balance-rules-update [req]
+  (let [body (game-body req)
+        key (get body "key")
+        value (get body "value")
+        description (char-text (get body "description") "")]
+    (cond
+      (or (= key nil) (= key ""))
+        (game-error "INVALID_RULE" "룰 key가 필요합니다.")
+      (or (= value nil) (= value ""))
+        (game-error "INVALID_RULE" "룰 value가 필요합니다.")
+      true
+        (server_json {"ok" true "rule" (balance-rule-set key (str value) description)}))))
 
 (defn handle-game-items [req]
   (let [rows (db_query DB "SELECT * FROM game_items ORDER BY CASE category WHEN 'none' THEN 0 WHEN 'study' THEN 1 WHEN 'creative' THEN 2 WHEN 'work' THEN 3 WHEN 'social' THEN 4 WHEN 'life' THEN 5 WHEN 'memory' THEN 6 ELSE 9 END, price, name" [])]
@@ -2220,6 +2338,7 @@
 (server_get  "/api/game/logs" "handle-game-logs")
 (server_get  "/api/game/history/:clone_id" "handle-game-history")
 (server_get  "/api/game/growth/:clone_id" "handle-game-growth")
+(server_get  "/api/game/balance-rules" "handle-game-balance-rules")
 (server_get  "/api/game/items" "handle-game-items")
 (server_get  "/api/game/inventory/:clone_id" "handle-game-inventory")
 (server_get  "/api/game/parttime/options" "handle-game-parttime-options")
@@ -2228,6 +2347,7 @@
 (server_get  "/api/game/life/options" "handle-game-life-options")
 (server_post "/api/game/plan/save" "handle-game-plan-save")
 (server_post "/api/game/action" "handle-game-action")
+(server_post "/api/game/balance-rules/update" "handle-game-balance-rules-update")
 (server_post "/api/game/inventory/buy" "handle-game-inventory-buy")
 (server_post "/api/game/inventory/use" "handle-game-inventory-use")
 (server_post "/api/game/parttime/assign" "handle-game-parttime-assign")
