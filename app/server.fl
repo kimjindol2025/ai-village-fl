@@ -54,6 +54,65 @@
   stress_bonus REAL DEFAULT 0,
   updated_at TEXT NOT NULL
 )" [])
+(db_exec DB "CREATE TABLE IF NOT EXISTS game_items (
+  item_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  category TEXT NOT NULL,
+  price REAL NOT NULL DEFAULT 0,
+  effect_json TEXT,
+  description TEXT
+)" [])
+(db_exec DB "CREATE TABLE IF NOT EXISTS clone_inventory (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  clone_id INTEGER NOT NULL,
+  item_id TEXT NOT NULL,
+  quantity INTEGER NOT NULL DEFAULT 1,
+  durability INTEGER DEFAULT 100,
+  acquired_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(clone_id, item_id)
+)" [])
+(map (fn [it]
+  (db_exec DB
+    "INSERT OR IGNORE INTO game_items(item_id,name,category,price,effect_json,description) VALUES(?,?,?,?,?,?)"
+    it))
+  [
+    ["none" "도구 없음" "none" 0 "{}" "도구를 사용하지 않습니다."]
+    ["sketchbook" "스케치북" "creative" 3000 "{\"creativity_bonus\":2}" "창작 활동에 도움을 준다."]
+    ["tablet" "태블릿" "creative" 5000 "{\"creativity_bonus\":3}" "디지털 창작 활동에 도움을 준다."]
+    ["laptop" "노트북" "work" 8000 "{\"focus_bonus\":3}" "업무와 분석 집중도를 높인다."]
+    ["workbook" "문제집" "study" 2000 "{\"focus_bonus\":2,\"fatigue\":1}" "학습 집중에 도움을 준다."]
+    ["ai_tutor" "AI 튜터" "study" 10000 "{\"study_progress_bonus\":1.5,\"fatigue\":2}" "학습 진행률을 보정한다."]
+    ["microphone" "마이크" "social" 4000 "{\"social_bonus\":3}" "소통 활동에 도움을 준다."]
+    ["shoes" "운동화" "life" 3000 "{\"stamina_bonus\":2,\"stress_bonus\":-1}" "생활 체력과 스트레스 관리에 도움을 준다."]
+    ["snack" "간식" "life" 1000 "{\"joy\":3}" "즐거움을 조금 올린다."]
+    ["diary" "일기장" "memory" 1500 "{\"memory\":1,\"stress_bonus\":-1}" "기억 생성과 스트레스 관리에 도움을 준다."]
+  ])
+(map (fn [c]
+  (let [cid (get c "id")
+        persona (get c "personality")
+        extra (cond
+          (= persona "CREATOR") "tablet"
+          (= persona "ANALYZER") "laptop"
+          (= persona "RESEARCHER") "ai_tutor"
+          (= persona "COMMUNICATOR") "microphone"
+          (= persona "EXPLORER") "shoes"
+          (= persona "GUARDIAN") "shoes"
+          (= persona "LEADER") "laptop"
+          (= persona "INTEGRATOR") "diary"
+          true nil)]
+    (do
+      (map (fn [seed]
+        (db_exec DB
+          "INSERT OR IGNORE INTO clone_inventory(clone_id,item_id,quantity,durability,acquired_at,updated_at) VALUES(?,?,?,?,?,?)"
+          [cid (nth seed 0) (nth seed 1) 100 (now_iso) (now_iso)]))
+        [["sketchbook" 1] ["workbook" 1] ["diary" 1] ["snack" 3]])
+      (if (= extra nil)
+        nil
+        (db_exec DB
+          "INSERT OR IGNORE INTO clone_inventory(clone_id,item_id,quantity,durability,acquired_at,updated_at) VALUES(?,?,?,?,?,?)"
+          [cid extra 1 100 (now_iso) (now_iso)])))))
+  (clones-list DB))
 ;; 채팅 + 개별 저장소 + 봇 세션 테이블
 (chat-ensure-tables DB)
 (bot-ensure-tables DB)
@@ -587,6 +646,89 @@
     (= tool-id "diary") "일기장"
     true "도구 없음"))
 
+(defn game-item-effect [row]
+  (let [raw (get row "effect_json")]
+    (if (or (= raw nil) (= raw ""))
+      {}
+      (json-parse raw))))
+
+(defn game-item-row [item-id]
+  (let [rows (db_query DB "SELECT * FROM game_items WHERE item_id=?" [item-id])]
+    (if (> (length rows) 0) (nth rows 0) nil)))
+
+(defn game-inventory-rows [clone-id]
+  (db_query DB
+    "SELECT i.item_id, i.name, i.category, i.price, i.effect_json, i.description,
+            inv.quantity, inv.durability, inv.acquired_at, inv.updated_at
+     FROM clone_inventory inv
+     JOIN game_items i ON i.item_id=inv.item_id
+     WHERE inv.clone_id=? AND inv.quantity>0
+     ORDER BY CASE i.category
+       WHEN 'none' THEN 0 WHEN 'study' THEN 1 WHEN 'creative' THEN 2
+       WHEN 'work' THEN 3 WHEN 'social' THEN 4 WHEN 'life' THEN 5
+       WHEN 'memory' THEN 6 ELSE 9 END, i.price, i.name"
+    [clone-id]))
+
+(defn game-inventory-items [clone-id]
+  (map (fn [r] {
+    "item_id" (get r "item_id")
+    "name" (get r "name")
+    "category" (get r "category")
+    "price" (char-num (get r "price") 0)
+    "description" (get r "description")
+    "quantity" (char-num (get r "quantity") 0)
+    "durability" (char-num (get r "durability") 0)
+    "effect" (game-item-effect r)})
+    (game-inventory-rows clone-id)))
+
+(defn game-inventory-summary [clone-id]
+  (let [items (game-inventory-items clone-id)]
+    {"count" (length items)
+     "tools" (map (fn [i] {
+       "item_id" (get i "item_id")
+       "name" (get i "name")
+       "quantity" (get i "quantity")
+       "durability" (get i "durability")})
+       items)}))
+
+(defn game-consumable? [item-id]
+  (or (= item-id "snack") (= item-id "ai_tutor")))
+
+(defn game-inventory-use [clone-id item-id source]
+  (let [cid (game-int clone-id 0)
+        rows (db_query DB
+          "SELECT inv.*, i.name FROM clone_inventory inv JOIN game_items i ON i.item_id=inv.item_id WHERE inv.clone_id=? AND inv.item_id=?"
+          [cid item-id])]
+    (cond
+      (= (game-item-row item-id) nil)
+        {"ok" false "code" "TOOL_NOT_FOUND" "message" "존재하지 않는 도구입니다."}
+      (= (length rows) 0)
+        {"ok" false "code" "TOOL_NOT_OWNED" "message" "보유하지 않은 도구입니다."}
+      (<= (char-num (get (nth rows 0) "quantity") 0) 0)
+        {"ok" false "code" "TOOL_NOT_OWNED" "message" "보유하지 않은 도구입니다."}
+      (and (not (game-consumable? item-id)) (<= (char-num (get (nth rows 0) "durability") 0) 0))
+        {"ok" false "code" "TOOL_BROKEN" "message" "내구도가 0인 도구입니다."}
+      true
+        (let [row (nth rows 0)
+              before-q (char-num (get row "quantity") 0)
+              before-d (char-num (get row "durability") 100)
+              use-dur (if (game-consumable? item-id) 0 1)]
+          (do
+            (if (game-consumable? item-id)
+              (db_exec DB
+                "UPDATE clone_inventory SET quantity=MAX(0,quantity-1), updated_at=? WHERE clone_id=? AND item_id=?"
+                [(now_iso) cid item-id])
+              (db_exec DB
+                "UPDATE clone_inventory SET durability=MAX(0,durability-?), updated_at=? WHERE clone_id=? AND item_id=?"
+                [use-dur (now_iso) cid item-id]))
+            (let [after-rows (db_query DB "SELECT quantity,durability FROM clone_inventory WHERE clone_id=? AND item_id=?" [cid item-id])
+                  after (if (> (length after-rows) 0) (nth after-rows 0) {"quantity" 0 "durability" 0})]
+              {"ok" true
+               "name" (get row "name")
+               "quantity" (game-change before-q (char-num (get after "quantity") 0))
+               "durability" (game-change before-d (char-num (get after "durability") 0))
+               "source" source}))))))
+
 (defn game-study-apply [clone plan]
   (let [cid (* 1 (get clone "id"))
         cname (get clone "name")
@@ -744,35 +886,39 @@
           (game-event "life" (str cname " 자유행동을 했습니다.") [(game-delta "즐거움" "+1") (game-delta "호기심" "+1")]))
       true nil)))
 
-(defn game-tool-apply [clone plan]
+(defn game-tool-apply [clone plan source]
   (let [cid (* 1 (get clone "id"))
         cname (get clone "name")
         tool (get plan "tool_id")
         tool-name (game-tool-name tool)]
     (cond
       (or (= tool nil) (= tool "") (= tool "none")) nil
+      true
+        (let [inv (game-inventory-use cid tool source)]
+          (if (= (get inv "ok") false)
+            (do
+              (game-log-add cid "tool_error" tool (get inv "message") {"tool_id" tool "source" source "error" (get inv "code")})
+              (game-event "tool" (str cname " " (get inv "message")) [(game-delta "도구" (get inv "code"))]))
+            (cond
       (= tool "sketchbook")
         (do
           (game-growth-add cid "creativity_bonus" 2)
-          (game-log-add cid "tool" tool "도구 사용: 스케치북" {"tool_id" tool "creativity_bonus" 2})
+          (game-log-add cid "tool" tool "도구 사용: 스케치북" {"tool_id" tool "source" source "creativity_bonus" 2 "quantity" (get inv "quantity") "durability" (get inv "durability")})
           (game-event "tool" (str cname " 스케치북을 사용했습니다.") [(game-delta "창의력 보정" "+2")]))
       (= tool "tablet")
-        (let [bal-before (game-balance-get cid)]
         (do
-          (db_exec DB "UPDATE clones SET balance=MAX(0,balance-5000) WHERE id=?" [cid])
-          (game-bank-log-add cid "tool_purchase" -5000 "도구 사용: 태블릿")
-          (game-shop-log-add cid "도구" 5000 "태블릿")
           (game-growth-add cid "creativity_bonus" 3)
-          (let [bal-after (game-balance-get cid)]
-            (game-log-add cid "tool" tool "도구 사용: 태블릿" {
+          (game-log-add cid "tool" tool "도구 사용: 태블릿" {
               "tool_id" tool
+              "source" source
               "creativity_bonus" 3
-              "balance" (game-change bal-before bal-after)}))
-          (game-event "tool" (str cname " 태블릿을 사용했습니다.") [(game-delta "창의력 보정" "+3") (game-delta "잔고" "-5,000원")])))
+              "quantity" (get inv "quantity")
+              "durability" (get inv "durability")})
+          (game-event "tool" (str cname " 태블릿을 사용했습니다.") [(game-delta "창의력 보정" "+3")]))
       (= tool "laptop")
         (do
           (game-growth-add cid "focus_bonus" 3)
-          (game-log-add cid "tool" tool "도구 사용: 노트북" {"tool_id" tool "focus_bonus" 3})
+          (game-log-add cid "tool" tool "도구 사용: 노트북" {"tool_id" tool "source" source "focus_bonus" 3 "quantity" (get inv "quantity") "durability" (get inv "durability")})
           (game-event "tool" (str cname " 노트북을 사용했습니다.") [(game-delta "집중 보정" "+3")]))
       (= tool "workbook")
         (let [fat-before (game-fatigue-get cid)]
@@ -782,8 +928,11 @@
           (let [fat-after (game-fatigue-get cid)]
             (game-log-add cid "tool" tool "도구 사용: 문제집" {
               "tool_id" tool
+              "source" source
               "focus_bonus" 2
-              "fatigue" (game-change fat-before fat-after)}))
+              "fatigue" (game-change fat-before fat-after)
+              "quantity" (get inv "quantity")
+              "durability" (get inv "durability")}))
           (game-event "tool" (str cname " 문제집을 사용했습니다.") [(game-delta "집중 보정" "+2") (game-delta "피로도" "+1")])))
       (= tool "ai_tutor")
         (let [fat-before (game-fatigue-get cid)
@@ -796,14 +945,17 @@
                 prog-after (char-num (get (game-study-summary cid) "progress") 0)]
             (game-log-add cid "tool" tool "도구 사용: AI 튜터" {
               "tool_id" tool
+              "source" source
               "study_progress" (game-change prog-before prog-after)
               "study_progress_bonus" 1.5
-              "fatigue" (game-change fat-before fat-after)}))
+              "fatigue" (game-change fat-before fat-after)
+              "quantity" (get inv "quantity")
+              "durability" (get inv "durability")}))
           (game-event "tool" (str cname " AI 튜터를 사용했습니다.") [(game-delta "도구 보정" "+1.5%") (game-delta "피로도" "+2")])))
       (= tool "microphone")
         (do
           (game-growth-add cid "social_bonus" 3)
-          (game-log-add cid "tool" tool "도구 사용: 마이크" {"tool_id" tool "social_bonus" 3})
+          (game-log-add cid "tool" tool "도구 사용: 마이크" {"tool_id" tool "source" source "social_bonus" 3 "quantity" (get inv "quantity") "durability" (get inv "durability")})
           (game-event "tool" (str cname " 마이크를 사용했습니다.") [(game-delta "사회성 보정" "+3")]))
       (= tool "shoes")
         (let [fat-before (game-fatigue-get cid)]
@@ -814,23 +966,23 @@
           (let [fat-after (game-fatigue-get cid)]
             (game-log-add cid "tool" tool "도구 사용: 운동화" {
               "tool_id" tool
+              "source" source
               "stamina_bonus" 2
               "stress_bonus" -1
-              "fatigue" (game-change fat-before fat-after)}))
+              "fatigue" (game-change fat-before fat-after)
+              "quantity" (get inv "quantity")
+              "durability" (get inv "durability")}))
           (game-event "tool" (str cname " 운동화를 사용했습니다.") [(game-delta "체력 보정" "+2") (game-delta "스트레스" "-1")])))
       (= tool "snack")
-        (let [bal-before (game-balance-get cid)]
         (do
-          (db_exec DB "UPDATE clones SET balance=MAX(0,balance-1000) WHERE id=?" [cid])
-          (game-bank-log-add cid "tool_purchase" -1000 "도구 사용: 간식")
-          (game-shop-log-add cid "도구" 1000 "간식")
           (needs-raise DB cid "fun" 3)
-          (let [bal-after (game-balance-get cid)]
-            (game-log-add cid "tool" tool "도구 사용: 간식" {
+          (game-log-add cid "tool" tool "도구 사용: 간식" {
               "tool_id" tool
+              "source" source
               "joy" 3
-              "balance" (game-change bal-before bal-after)}))
-          (game-event "tool" (str cname " 간식을 사용했습니다.") [(game-delta "즐거움" "+3") (game-delta "잔고" "-1,000원")])))
+              "quantity" (get inv "quantity")
+              "durability" (get inv "durability")})
+          (game-event "tool" (str cname " 간식을 사용했습니다.") [(game-delta "즐거움" "+3")]))
       (= tool "diary")
         (let [fat-before (game-fatigue-get cid)]
         (do
@@ -840,16 +992,19 @@
           (let [fat-after (game-fatigue-get cid)]
             (game-log-add cid "tool" tool "도구 사용: 일기장" {
               "tool_id" tool
+              "source" source
               "memory" 1
               "stress_bonus" -1
-              "fatigue" (game-change fat-before fat-after)}))
+              "fatigue" (game-change fat-before fat-after)
+              "quantity" (get inv "quantity")
+              "durability" (get inv "durability")}))
           (game-event "tool" (str cname " 일기장에 하루를 기록했습니다.") [(game-delta "기억" "+1") (game-delta "스트레스" "-1")])))
       true
         (do
-          (game-log-add cid "tool" tool (str "도구 사용: " tool-name) {"tool_id" tool})
-          (game-event "tool" (str cname " " tool-name "을 사용했습니다.") [(game-delta "도구" tool-name)])))))
+          (game-log-add cid "tool" tool (str "도구 사용: " tool-name) {"tool_id" tool "source" source "quantity" (get inv "quantity") "durability" (get inv "durability")})
+          (game-event "tool" (str cname " " tool-name "을 사용했습니다.") [(game-delta "도구" tool-name)]))))))))
 
-(defn game-run-manual-plan [clone-id]
+(defn game-run-manual-plan [clone-id source]
   (let [cid (game-int clone-id 0)
         clone (clone-get DB cid)]
     (if (= clone nil)
@@ -860,7 +1015,7 @@
               (game-work-apply clone plan)
               (game-study-apply clone plan)
               (game-life-apply clone plan)
-              (game-tool-apply clone plan)])]
+              (game-tool-apply clone plan source)])]
         events))))
 
 (defn game-plan-has-value [v]
@@ -890,7 +1045,7 @@
 
 (defn game-run-manual-plan-source [clone-id source]
   (let [cid (game-int clone-id 0)
-        events (game-run-manual-plan cid)
+        events (game-run-manual-plan cid source)
         plan (game-plan-get cid)
         action-type (cond
           (= source "auto_tick") "manual_auto_tick"
@@ -1127,6 +1282,7 @@
               "SELECT stage, score, passed, fail_reason, taken_at
                FROM school_exams WHERE clone_id=? ORDER BY id DESC LIMIT 3" [id])
             plan (game-plan-get id)
+            inventory-summary (game-inventory-summary id)
             ineq-row (nth (db_query DB
               "WITH r AS (SELECT COUNT(m.id) recv FROM clones c LEFT JOIN messages m ON m.to_id=c.id GROUP BY c.id),
                     o AS (SELECT recv, ROW_NUMBER() OVER (ORDER BY recv) rn FROM r)
@@ -1248,6 +1404,7 @@
             "study_mode" (get plan "study_mode")
             "life_action" (get plan "life_action")
             "tool_id" (get plan "tool_id")}
+          "inventory" inventory-summary
           "village" {
             "gini" (get ineq-row "gini")
             "day" village-day
@@ -1385,6 +1542,87 @@
       "school" (game-study-summary cid)
       "growth" (game-growth-get cid)
       "history" (get (game-history-for cid 20) "logs")})))
+
+(defn handle-game-items [req]
+  (let [rows (db_query DB "SELECT * FROM game_items ORDER BY CASE category WHEN 'none' THEN 0 WHEN 'study' THEN 1 WHEN 'creative' THEN 2 WHEN 'work' THEN 3 WHEN 'social' THEN 4 WHEN 'life' THEN 5 WHEN 'memory' THEN 6 ELSE 9 END, price, name" [])]
+    (server_json {"ok" true "items" (map (fn [r] {
+      "item_id" (get r "item_id")
+      "name" (get r "name")
+      "category" (get r "category")
+      "price" (char-num (get r "price") 0)
+      "description" (get r "description")
+      "effect" (game-item-effect r)})
+      rows)})))
+
+(defn handle-game-inventory [req]
+  (let [clone-id (server_req_param req "clone_id")
+        cid (game-int clone-id 0)]
+    (server_json {"ok" true "clone_id" cid "items" (game-inventory-items cid)})))
+
+(defn handle-game-inventory-buy [req]
+  (let [body (game-body req)
+        clone-id (game-int (get body "clone_id") 0)
+        item-id (get body "item_id")
+        qty (max 1 (game-int (get body "quantity") 1))
+        clone (clone-get DB clone-id)
+        item (game-item-row item-id)]
+    (cond
+      (= clone nil)
+        (game-error "CLONE_NOT_FOUND" "해당 클론을 찾을 수 없습니다.")
+      (or (= item nil) (= item-id "none"))
+        (game-error "INVALID_ITEM" "구매할 수 없는 아이템입니다.")
+      true
+        (let [price (char-num (get item "price") 0)
+              total (* price qty)
+              bal-before (game-balance-get clone-id)]
+          (if (< bal-before total)
+            (game-error "NOT_ENOUGH_BALANCE" "잔고가 부족합니다.")
+            (do
+              (db_exec DB "UPDATE clones SET balance=balance-? WHERE id=?" [total clone-id])
+              (db_exec DB
+                "INSERT INTO clone_inventory(clone_id,item_id,quantity,durability,acquired_at,updated_at)
+                 VALUES(?,?,?,?,?,?)
+                 ON CONFLICT(clone_id,item_id) DO UPDATE SET
+                   quantity=quantity+excluded.quantity,
+                   durability=CASE WHEN durability<=0 THEN excluded.durability ELSE durability END,
+                   updated_at=excluded.updated_at"
+                [clone-id item-id qty 100 (now_iso) (now_iso)])
+              (game-bank-log-add clone-id "item_buy" (* -1 total) (str "아이템 구매: " (get item "name") " x" qty))
+              (game-shop-log-add clone-id "도구 상점" total (str (get item "name") " x" qty))
+              (let [bal-after (game-balance-get clone-id)
+                    log-id (game-log-add clone-id "item_buy" item-id "아이템 구매 완료" {
+                      "item_id" item-id
+                      "item_name" (get item "name")
+                      "quantity" qty
+                      "balance" (game-change bal-before bal-after)})]
+                (server_json {
+                  "ok" true
+                  "log_id" log-id
+                  "result" {
+                    "title" "아이템 구매 완료"
+                    "message" (str (get clone "name") "가 " (get item "name") "를 구매했습니다.")
+                    "changes" [
+                      {"label" "잔고" "delta" (str "-" total "원")}
+                      {"label" (get item "name") "delta" (str "+" qty)}]}}))))))))
+
+(defn handle-game-inventory-use [req]
+  (let [body (game-body req)
+        clone-id (game-int (get body "clone_id") 0)
+        item-id (get body "item_id")
+        clone (clone-get DB clone-id)]
+    (cond
+      (= clone nil)
+        (game-error "CLONE_NOT_FOUND" "해당 클론을 찾을 수 없습니다.")
+      (or (= item-id nil) (= item-id "") (= item-id "none"))
+        (game-error "INVALID_ITEM" "사용할 수 없는 아이템입니다.")
+      true
+        (let [plan {"tool_id" item-id}
+              event (game-tool-apply clone plan "manual_button")]
+          (server_json {
+            "ok" true
+            "clone_id" clone-id
+            "event" event
+            "inventory" (game-inventory-summary clone-id)})))))
 
 (defn handle-game-plan-save [req]
   (let [body (game-body req)
@@ -1982,12 +2220,16 @@
 (server_get  "/api/game/logs" "handle-game-logs")
 (server_get  "/api/game/history/:clone_id" "handle-game-history")
 (server_get  "/api/game/growth/:clone_id" "handle-game-growth")
+(server_get  "/api/game/items" "handle-game-items")
+(server_get  "/api/game/inventory/:clone_id" "handle-game-inventory")
 (server_get  "/api/game/parttime/options" "handle-game-parttime-options")
 (server_get  "/api/game/work/options" "handle-game-work-options")
 (server_get  "/api/game/study/options/:clone_id" "handle-game-study-options")
 (server_get  "/api/game/life/options" "handle-game-life-options")
 (server_post "/api/game/plan/save" "handle-game-plan-save")
 (server_post "/api/game/action" "handle-game-action")
+(server_post "/api/game/inventory/buy" "handle-game-inventory-buy")
+(server_post "/api/game/inventory/use" "handle-game-inventory-use")
 (server_post "/api/game/parttime/assign" "handle-game-parttime-assign")
 (server_post "/api/game/work/assign" "handle-game-work-assign")
 (server_post "/api/game/study/assign" "handle-game-study-assign")
