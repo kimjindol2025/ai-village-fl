@@ -21,8 +21,16 @@
     item_type  TEXT NOT NULL,
     content    TEXT NOT NULL,
     answer     TEXT NOT NULL,
+    social_function TEXT DEFAULT '기초',
     difficulty INTEGER DEFAULT 1
   )" [])
+  (let [cols   (db_query db "PRAGMA table_info(school_curriculum)" [])
+        has-sf (> (length (filter (fn [c] (= (get c "name") "social_function")) cols)) 0)]
+    (if has-sf nil
+      (do
+        (db_exec db "ALTER TABLE school_curriculum ADD COLUMN social_function TEXT DEFAULT '기초'" [])
+        (db_exec db "UPDATE school_curriculum SET social_function='기초' WHERE social_function IS NULL OR social_function=''" [])
+        (println "[학교] social_function 컬럼 추가 완료"))))
   (db_exec db "CREATE TABLE IF NOT EXISTS school_log (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     clone_id        INTEGER NOT NULL,

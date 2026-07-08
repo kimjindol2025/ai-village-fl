@@ -1225,6 +1225,54 @@ function timeAgo(isoStr) {
 }
 function fmtNum(n) { return Number(n).toLocaleString('ko-KR'); }
 
+function signedNum(n, unit='') {
+  const v = Math.round((Number(n) || 0) * 10) / 10;
+  return `${v > 0 ? '+' : ''}${fmtNum(v)}${unit}`;
+}
+
+function parseActionDelta(log) {
+  try { return JSON.parse(log.delta_json || '{}') || {}; }
+  catch(e) { return {}; }
+}
+
+function deltaValue(delta, key) {
+  const v = delta[key];
+  if (v && typeof v === 'object' && v.delta !== undefined) return Number(v.delta) || 0;
+  return Number(v) || 0;
+}
+
+function growthSummary(log) {
+  const d = parseActionDelta(log);
+  const target = log.target || '';
+  const money = deltaValue(d, 'balance');
+  const fatigue = deltaValue(d, 'fatigue');
+  const study = deltaValue(d, 'study_progress') || Number(d.study_progress_bonus || 0);
+  const memory = Number(d.memory || 0);
+  const toolName = {
+    sketchbook:'스케치북', tablet:'태블릿', laptop:'노트북', workbook:'문제집',
+    ai_tutor:'AI 튜터', microphone:'마이크', shoes:'운동화', snack:'간식', diary:'일기장'
+  }[target] || target || '도구';
+  const studyMode = {review:'복습', quiz:'퀴즈', intensive:'집중', exam:'시험'}[target] || '학습';
+  const jobName = {convenience:'편의점', shopping:'쇼핑몰'}[target] || target || '알바';
+  const effects = [];
+  if (money) effects.push(`잔고 ${signedNum(money, '원')}`);
+  if (fatigue) effects.push(`피로 ${signedNum(fatigue)}`);
+  if (study) effects.push(`진행률 ${signedNum(study, '%')}`);
+  if (d.focus_bonus) effects.push(`집중 보정 ${signedNum(d.focus_bonus)}`);
+  if (d.creativity_bonus) effects.push(`창의력 보정 ${signedNum(d.creativity_bonus)}`);
+  if (d.social_bonus) effects.push(`사회성 보정 ${signedNum(d.social_bonus)}`);
+  if (d.stamina_bonus) effects.push(`체력 보정 ${signedNum(d.stamina_bonus)}`);
+  if (d.stress_bonus) effects.push(`스트레스 ${signedNum(d.stress_bonus)}`);
+  if (memory) effects.push(`기억 생성 ${signedNum(memory)}`);
+
+  if (log.action_type === 'parttime') return `${jobName} 알바 ${effects.join(' / ')}`;
+  if (log.action_type === 'study') return `${studyMode} 학습 ${effects.join(' / ')}`;
+  if (log.action_type === 'tool') return `${toolName} 사용 ${effects.join(' / ')}`;
+  if (log.action_type === 'life' && target === 'interview') return `인터뷰 기억 생성 ${signedNum(memory || 1)}`;
+  if (log.action_type === 'life') return `${log.result || '생활 행동'} ${effects.join(' / ')}`;
+  return `${log.result || log.action_type} ${effects.join(' / ')}`.trim();
+}
+
 // ── 더보기 패턴: 기본 5개 표시, 나머지 접기 ─────────────
 const _expanded = {};
 function renderList(containerId, items, renderFn, limit=5) {
@@ -1963,6 +2011,8 @@ async function openDrawer(id) {
   const bank     = d.bank       || [];
   const school   = d.school     || {};
   const selfLog  = d.self_log   || [];
+  const gh        = d.growth_history || {};
+  const actionLogs = gh.logs || [];
   const wjob  = wr.job      || null;
   const wlogs = wr.logs     || [];
   const mems  = mr.memories || [];
@@ -2028,6 +2078,30 @@ async function openDrawer(id) {
       <span class="c-blue">${b.type}</span>
       <span class="c-muted-sm">${timeAgo(b.created_at)}</span>
       <span class="d-sns-pts" data-color="${b.amount>=0?'#22c55e':'#ef4444'}">${b.amount>=0?'+':''}${fmtNum(b.amount)}원</span>
+    </div>`).join('');
+
+  const growthRows = actionLogs
+    .filter(l => ['parttime','study','tool','life'].includes(l.action_type))
+    .slice(0, 8)
+    .map(l => {
+      const isMoney = growthSummary(l).includes('잔고');
+      const col = l.action_type === 'parttime' ? '#22c55e'
+        : l.action_type === 'study' ? '#60a5fa'
+        : l.action_type === 'tool' ? '#a78bfa'
+        : '#f59e0b';
+      return `<div class="d-sns-row">
+        <span style="color:${col};font-weight:700">${growthSummary(l)}</span>
+        ${isMoney ? '<span style="font-size:10px;color:#94a3b8">bank</span>' : ''}
+        <span class="c-muted-sm" style="margin-left:auto">${timeAgo(l.created_at)}</span>
+      </div>`;
+    }).join('');
+
+  const toolRows = actionLogs
+    .filter(l => l.action_type === 'tool')
+    .slice(0, 5)
+    .map(l => `<div class="d-sns-row">
+      <span style="color:#a78bfa;font-weight:700">${growthSummary(l)}</span>
+      <span class="c-muted-sm" style="margin-left:auto">${timeAgo(l.created_at)}</span>
     </div>`).join('');
 
   // 학교 탭 콘텐츠
@@ -2245,6 +2319,14 @@ async function openDrawer(id) {
       <div class="d-section">
         <div class="d-section-title">🏦 은행 내역 (최근 15건)</div>
         ${bank.length ? bankRows : '<span class="c-muted-xs">없음</span>'}
+      </div>
+      <div class="d-section">
+        <div class="d-section-title">🧰 도구 사용 이력</div>
+        ${toolRows || '<span class="c-muted-xs">아직 도구 사용 없음</span>'}
+      </div>
+      <div class="d-section">
+        <div class="d-section-title">📈 성장 히스토리</div>
+        ${growthRows || '<span class="c-muted-xs">아직 성장 변화 없음</span>'}
       </div>
     </div>
 

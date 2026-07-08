@@ -73,15 +73,43 @@
       monthly_pay INTEGER DEFAULT 500000,
       performance INTEGER DEFAULT 50,
       days_worked INTEGER DEFAULT 0,
+      attitude_score INTEGER DEFAULT 70,
+      today_status TEXT DEFAULT 'none',
+      checkin_tick INTEGER DEFAULT 0,
+      checkout_tick INTEGER DEFAULT 0,
+      consecutive_absent INTEGER DEFAULT 0,
+      is_fired INTEGER DEFAULT 0,
       joined_at   TEXT NOT NULL,
       last_pay_tick INTEGER DEFAULT 0
     )")
+    (try (db_create db "ALTER TABLE company_members ADD COLUMN attitude_score INTEGER DEFAULT 70") (catch $e nil))
+    (try (db_create db "ALTER TABLE company_members ADD COLUMN today_status TEXT DEFAULT 'none'") (catch $e nil))
+    (try (db_create db "ALTER TABLE company_members ADD COLUMN checkin_tick INTEGER DEFAULT 0") (catch $e nil))
+    (try (db_create db "ALTER TABLE company_members ADD COLUMN checkout_tick INTEGER DEFAULT 0") (catch $e nil))
+    (try (db_create db "ALTER TABLE company_members ADD COLUMN consecutive_absent INTEGER DEFAULT 0") (catch $e nil))
+    (try (db_create db "ALTER TABLE company_members ADD COLUMN is_fired INTEGER DEFAULT 0") (catch $e nil))
+    (db_exec db "UPDATE company_members SET attitude_score=70 WHERE attitude_score IS NULL" [])
+    (db_exec db "UPDATE company_members SET today_status='none' WHERE today_status IS NULL OR today_status=''" [])
+    (db_exec db "UPDATE company_members SET checkin_tick=0 WHERE checkin_tick IS NULL" [])
+    (db_exec db "UPDATE company_members SET checkout_tick=0 WHERE checkout_tick IS NULL" [])
+    (db_exec db "UPDATE company_members SET consecutive_absent=0 WHERE consecutive_absent IS NULL" [])
+    (db_exec db "UPDATE company_members SET is_fired=0 WHERE is_fired IS NULL" [])
     ;; 회사 이벤트 로그 (미팅, 갈등, 프로젝트)
     (db_create db "CREATE TABLE IF NOT EXISTS company_events (
       id          INTEGER PRIMARY KEY AUTOINCREMENT,
       company_id  INTEGER NOT NULL,
       clone_id    INTEGER NOT NULL,
       event_type  TEXT NOT NULL,
+      detail      TEXT,
+      created_at  TEXT NOT NULL
+    )")
+    (db_create db "CREATE TABLE IF NOT EXISTS company_attendance (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      clone_id    INTEGER NOT NULL,
+      company_id  INTEGER NOT NULL,
+      village_day INTEGER DEFAULT 0,
+      tick        INTEGER DEFAULT 0,
+      event       TEXT NOT NULL,
       detail      TEXT,
       created_at  TEXT NOT NULL
     )")

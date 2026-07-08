@@ -1,12 +1,12 @@
 ;; server.fl — ai-village-fl HTTP API + 자동 틱
 
+(define DB "data/village.db")
+
 (load "scheduler.fl")
-(load "/home/kimjin/freelang-v11/stdlib/http-client.fl")
+(load "/home/kim/kim/freelang-v11/stdlib/http-client.fl")
 (load "../lib/clone-chat.fl")
 (load "../lib/bot.fl")
 (load "../lib/clone-lm.fl")
-
-(define DB "/home/kimjin/kim/Desktop/kim/01_Active_Projects/ai-village-fl/data/village.db")
 
 ;; 테이블 초기화
 (clones-ensure-tables DB)
@@ -23,6 +23,37 @@
 ;; 마을 설정 테이블 (time_scale 등)
 (db_exec DB "CREATE TABLE IF NOT EXISTS village_config (key TEXT PRIMARY KEY, value TEXT)" [])
 (db_exec DB "INSERT OR IGNORE INTO village_config(key,value) VALUES('time_scale','1')" [])
+(db_exec DB "CREATE TABLE IF NOT EXISTS clone_manual_plans (
+  clone_id INTEGER PRIMARY KEY,
+  parttime_job TEXT,
+  company_id TEXT,
+  study_mode TEXT,
+  life_action TEXT,
+  updated_at TEXT NOT NULL
+)" [])
+(let [cols (db_query DB "PRAGMA table_info(clone_manual_plans)" [])]
+  (if (= (length (filter (fn [c] (= (get c "name") "tool_id")) cols)) 0)
+    (db_exec DB "ALTER TABLE clone_manual_plans ADD COLUMN tool_id TEXT" [])
+    nil))
+(db_exec DB "CREATE TABLE IF NOT EXISTS game_action_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  clone_id INTEGER NOT NULL,
+  action_type TEXT NOT NULL,
+  target TEXT,
+  result TEXT,
+  delta_json TEXT,
+  created_at TEXT NOT NULL
+)" [])
+(db_exec DB "CREATE TABLE IF NOT EXISTS clone_game_growth (
+  clone_id INTEGER PRIMARY KEY,
+  study_progress_bonus REAL DEFAULT 0,
+  focus_bonus REAL DEFAULT 0,
+  creativity_bonus REAL DEFAULT 0,
+  social_bonus REAL DEFAULT 0,
+  stamina_bonus REAL DEFAULT 0,
+  stress_bonus REAL DEFAULT 0,
+  updated_at TEXT NOT NULL
+)" [])
 ;; 채팅 + 개별 저장소 + 봇 세션 테이블
 (chat-ensure-tables DB)
 (bot-ensure-tables DB)
@@ -348,11 +379,1150 @@
           "sent"       sent
           "sns"        sns
           "bank"       bank
+          "growth_history" (game-history-for id 30)
           "school"     {"current" (if (> (length school-curr) 0) (nth school-curr 0) nil)
                         "done_count" school-done
                         "exams" school-exams}
           "self_log"   self-logs
         })))))
+
+;; ── 프린세스 메이커식 캐릭터 육성 API ─────────────────────
+(defn char-stat-base [persona key]
+  (cond
+    (and (= key "focus") (= persona "ANALYZER")) 88
+    (and (= key "focus") (= persona "RESEARCHER")) 84
+    (and (= key "creativity") (= persona "CREATOR")) 91
+    (and (= key "creativity") (= persona "EXPLORER")) 78
+    (and (= key "social") (= persona "COMMUNICATOR")) 90
+    (and (= key "social") (= persona "LEADER")) 76
+    (and (= key "social") (= persona "INTEGRATOR")) 72
+    (and (= key "focus") (= persona "GUARDIAN")) 76
+    64))
+
+(defn char-mood [needs fatigue]
+  (let [anx (if (= needs nil) 20 (* 1.0 (get needs "anxiety")))
+        amb (if (= needs nil) 50 (* 1.0 (get needs "ambition")))
+        lon (if (= needs nil) 20 (* 1.0 (get needs "loneliness")))]
+    (cond
+      (> fatigue 75) "피곤함"
+      (> anx 70) "불안함"
+      (> lon 75) "외로움"
+      (> amb 70) "의욕적"
+      "평온함")))
+
+(defn char-schedule [persona]
+  (cond
+    (= persona "CREATOR") [
+      {"day" "월" "action" "디자인 수업"} {"day" "화" "action" "회사 근무"}
+      {"day" "수" "action" "휴식"} {"day" "목" "action" "SNS 관리"}
+      {"day" "금" "action" "쇼핑"} {"day" "토" "action" "광장 대화"}
+      {"day" "일" "action" "자유행동"}]
+    (= persona "RESEARCHER") [
+      {"day" "월" "action" "자료 조사"} {"day" "화" "action" "연구소 근무"}
+      {"day" "수" "action" "학교"} {"day" "목" "action" "실험 정리"}
+      {"day" "금" "action" "인터뷰"} {"day" "토" "action" "휴식"}
+      {"day" "일" "action" "자유행동"}]
+    [
+      {"day" "월" "action" "교육"} {"day" "화" "action" "일하기"}
+      {"day" "수" "action" "휴식"} {"day" "목" "action" "대화"}
+      {"day" "금" "action" "쇼핑"} {"day" "토" "action" "광장 대화"}
+      {"day" "일" "action" "자유행동"}]))
+
+(defn char-num [value fallback]
+  (if (or (= value nil) (= value "")) fallback (* 1 value)))
+
+(defn char-text [value fallback]
+  (if (or (= value nil) (= value "")) fallback value))
+
+(defn game-int [value fallback]
+  (if (or (= value nil) (= value "")) fallback (str-to-num (str value))))
+
+(defn game-error [code message]
+  (server_status 400 {"ok" false "error" {"code" code "message" message}}))
+
+(defn game-body [req]
+  (let [body (get req "body")]
+    (if (= body nil) {} body)))
+
+(defn game-param [req body key query-key fallback]
+  (let [v (get body key)
+        q (server_req_query req query-key)]
+    (cond
+      (not (= v nil)) v
+      (not (= q "")) q
+      fallback)))
+
+(defn persona-label [persona]
+  (cond
+    (= persona "GUARDIAN") "가디언"
+    (= persona "LEADER") "리더"
+    (= persona "ANALYZER") "분석가"
+    (= persona "RESEARCHER") "연구자"
+    (= persona "EXPLORER") "탐험가"
+    (= persona "CREATOR") "창작자"
+    (= persona "COMMUNICATOR") "소통자"
+    (= persona "INTEGRATOR") "통합자"
+    persona))
+
+(defn pt-game-id [job-id]
+  (cond
+    (= job-id "convenience") "cvs"
+    (= job-id "shopping") "mall"
+    job-id))
+
+(defn pt-ui-id [job-id]
+  (cond
+    (= job-id "cvs") "convenience"
+    (= job-id "mall") "shopping"
+    job-id))
+
+(defn game-plan-get [clone-id]
+  (let [rows (db_query DB "SELECT * FROM clone_manual_plans WHERE clone_id=?" [clone-id])]
+    (if (> (length rows) 0)
+      (nth rows 0)
+      {"clone_id" clone-id "parttime_job" nil "company_id" nil "study_mode" nil "life_action" nil "tool_id" nil})))
+
+(defn game-log-add [clone-id action-type target result delta]
+  (do
+    (db_insert DB "game_action_logs" {
+      "clone_id" clone-id
+      "action_type" action-type
+      "target" target
+      "result" result
+      "delta_json" (json-stringify delta)
+      "created_at" (now_iso)
+    })
+    (let [rows (db_query DB "SELECT MAX(id) as id FROM game_action_logs WHERE clone_id=?" [clone-id])]
+      (if (> (length rows) 0) (* 1 (get (nth rows 0) "id")) 0))))
+
+(defn game-bank-log-add [clone-id typ amount memo]
+  (if (= amount 0)
+    nil
+    (db_insert DB "bank_logs" {
+      "clone_id" clone-id
+      "type" typ
+      "amount" amount
+      "memo" memo
+      "created_at" (now_iso)})))
+
+(defn game-shop-log-add [clone-id place amount item]
+  (db_insert DB "shop_logs" {
+    "clone_id" clone-id
+    "place" place
+    "amount" amount
+    "item" item
+    "created_at" (now_iso)}))
+
+(defn game-event [typ message changes]
+  {"type" typ "message" message "changes" changes})
+
+(defn game-delta [label delta]
+  {"label" label "delta" delta})
+
+(defn game-clamp100 [value]
+  (min 100 (max 0 (floor (* 1.0 value)))))
+
+(defn game-balance-get [clone-id]
+  (let [clone (clone-get DB clone-id)]
+    (if (= clone nil) 0 (char-num (get clone "balance") 0))))
+
+(defn game-fatigue-get [clone-id]
+  (floor (* 1.0 (fatigue-get DB clone-id))))
+
+(defn game-change [before after]
+  {"before" before "after" after "delta" (- after before)})
+
+(defn game-growth-default [clone-id]
+  {"clone_id" clone-id
+   "study_progress_bonus" 0
+   "focus_bonus" 0
+   "creativity_bonus" 0
+   "social_bonus" 0
+   "stamina_bonus" 0
+   "stress_bonus" 0})
+
+(defn game-growth-get [clone-id]
+  (let [rows (db_query DB "SELECT * FROM clone_game_growth WHERE clone_id=?" [clone-id])]
+    (if (> (length rows) 0)
+      (nth rows 0)
+      (game-growth-default clone-id))))
+
+(defn game-growth-add [clone-id key amount]
+  (do
+    (db_exec DB
+      "INSERT OR IGNORE INTO clone_game_growth
+        (clone_id, study_progress_bonus, focus_bonus, creativity_bonus, social_bonus, stamina_bonus, stress_bonus, updated_at)
+       VALUES (?, 0, 0, 0, 0, 0, 0, ?)"
+      [clone-id (now_iso)])
+    (cond
+      (= key "study_progress_bonus")
+        (db_exec DB "UPDATE clone_game_growth SET study_progress_bonus=study_progress_bonus+?, updated_at=? WHERE clone_id=?" [amount (now_iso) clone-id])
+      (= key "focus_bonus")
+        (db_exec DB "UPDATE clone_game_growth SET focus_bonus=focus_bonus+?, updated_at=? WHERE clone_id=?" [amount (now_iso) clone-id])
+      (= key "creativity_bonus")
+        (db_exec DB "UPDATE clone_game_growth SET creativity_bonus=creativity_bonus+?, updated_at=? WHERE clone_id=?" [amount (now_iso) clone-id])
+      (= key "social_bonus")
+        (db_exec DB "UPDATE clone_game_growth SET social_bonus=social_bonus+?, updated_at=? WHERE clone_id=?" [amount (now_iso) clone-id])
+      (= key "stamina_bonus")
+        (db_exec DB "UPDATE clone_game_growth SET stamina_bonus=stamina_bonus+?, updated_at=? WHERE clone_id=?" [amount (now_iso) clone-id])
+      (= key "stress_bonus")
+        (db_exec DB "UPDATE clone_game_growth SET stress_bonus=stress_bonus+?, updated_at=? WHERE clone_id=?" [amount (now_iso) clone-id])
+      true nil)
+    (game-growth-get clone-id)))
+
+(defn game-company-name [company-id]
+  (let [rows (db_query DB "SELECT name FROM companies WHERE id=?" [company-id])]
+    (if (> (length rows) 0) (get (nth rows 0) "name") (str "회사#" company-id))))
+
+(defn game-tool-name [tool-id]
+  (cond
+    (= tool-id "sketchbook") "스케치북"
+    (= tool-id "tablet") "태블릿"
+    (= tool-id "laptop") "노트북"
+    (= tool-id "workbook") "문제집"
+    (= tool-id "ai_tutor") "AI 튜터"
+    (= tool-id "microphone") "마이크"
+    (= tool-id "shoes") "운동화"
+    (= tool-id "snack") "간식"
+    (= tool-id "diary") "일기장"
+    true "도구 없음"))
+
+(defn game-study-apply [clone plan]
+  (let [cid (* 1 (get clone "id"))
+        cname (get clone "name")
+        mode (get plan "study_mode")]
+    (cond
+      (or (= mode nil) (= mode "") (= mode "none")) nil
+      (= mode "exam")
+        (let [summary (game-study-summary cid)
+              progress (char-num (get summary "progress") 0)]
+          (if (< progress 80)
+            (do
+              (game-log-add cid "study" mode "시험 응시 실패" {"study_progress" 0 "fatigue" 0 "error" "STUDY_LOCKED"})
+              (game-event "study" (str cname " 시험 응시 조건이 부족합니다.") [(game-delta "필요 진행률" "80%")]))
+            (do
+              (let [fat-before (game-fatigue-get cid)
+                    prog-before (char-num (get (game-study-summary cid) "progress") 0)]
+                (do
+                  (fatigue-add DB cid 12)
+                  (db_exec DB "UPDATE school_log SET mastery_recent=MIN(99.0, mastery_recent+5.0), quiz_count=quiz_count+1 WHERE clone_id=? AND graduated=0" [cid])
+                  (game-growth-add cid "study_progress_bonus" 5.0)
+                  (let [fat-after (game-fatigue-get cid)
+                        prog-after (char-num (get (game-study-summary cid) "progress") 0)]
+                    (game-log-add cid "study" mode "시험 응시 완료" {
+                      "study_progress" (game-change prog-before prog-after)
+                      "study_progress_bonus" 5.0
+                      "fatigue" (game-change fat-before fat-after)}))))
+              (game-event "study" (str cname " 시험을 진행했습니다.") [(game-delta "진행률" "+5%") (game-delta "피로도" "+12")]))))
+      true
+        (let [fat (cond (= mode "review") 3 (= mode "quiz") 6 (= mode "intensive") 15 0)
+              focus (cond (= mode "review") 1 (= mode "quiz") 3 (= mode "intensive") 8 0)
+              prog (cond (= mode "review") 0.5 (= mode "quiz") 1.2 (= mode "intensive") 3.0 0)
+              fat-before (game-fatigue-get cid)
+              prog-before (char-num (get (game-study-summary cid) "progress") 0)]
+          (do
+            (fatigue-add DB cid fat)
+            (db_exec DB "UPDATE school_log SET mastery_recent=MIN(99.0, mastery_recent+?), quiz_count=quiz_count+1 WHERE clone_id=? AND graduated=0" [prog cid])
+            (game-growth-add cid "study_progress_bonus" prog)
+            (game-growth-add cid "focus_bonus" focus)
+            (let [fat-after (game-fatigue-get cid)
+                  prog-after (char-num (get (game-study-summary cid) "progress") 0)]
+              (game-log-add cid "study" mode "학습 계획 실행" {
+                "study_progress" (game-change prog-before prog-after)
+                "study_progress_bonus" prog
+                "fatigue" (game-change fat-before fat-after)
+                "focus_bonus" focus}))
+            (game-event "study" (str cname " 학습을 진행했습니다.") [(game-delta "진행률" (str "+" prog "%")) (game-delta "피로도" (str "+" fat))]))))))
+
+(defn game-parttime-apply [clone plan]
+  (let [cid (* 1 (get clone "id"))
+        cname (get clone "name")
+        job (get plan "parttime_job")]
+    (cond
+      (or (= job nil) (= job "") (= job "none")) nil
+      (= job "convenience")
+        (let [bal-before (game-balance-get cid)
+              fat-before (game-fatigue-get cid)]
+        (do
+          (db_exec DB "UPDATE clones SET balance=balance+? WHERE id=?" [76960 cid])
+          (game-bank-log-add cid "parttime_income" 76960 "편의점 알바 수입")
+          (fatigue-add DB cid 12)
+          (needs-satisfy DB cid "fun" 2)
+          (let [bal-after (game-balance-get cid)
+                fat-after (game-fatigue-get cid)]
+            (game-log-add cid "parttime" job "편의점 알바 실행" {
+              "balance" (game-change bal-before bal-after)
+              "fatigue" (game-change fat-before fat-after)
+              "joy" -2}))
+          (game-event "parttime" (str cname " 편의점 알바를 했습니다.") [(game-delta "잔고" "+76,960원") (game-delta "피로도" "+12")])))
+      (= job "shopping")
+        (let [bal-before (game-balance-get cid)
+              fat-before (game-fatigue-get cid)]
+        (do
+          (db_exec DB "UPDATE clones SET balance=balance+? WHERE id=?" [76960 cid])
+          (game-bank-log-add cid "parttime_income" 76960 "쇼핑몰 알바 수입")
+          (fatigue-add DB cid 10)
+          (needs-satisfy DB cid "loneliness" 2)
+          (needs-raise DB cid "fun" 1)
+          (game-growth-add cid "social_bonus" 2)
+          (let [bal-after (game-balance-get cid)
+                fat-after (game-fatigue-get cid)]
+            (game-log-add cid "parttime" job "쇼핑몰 알바 실행" {
+              "balance" (game-change bal-before bal-after)
+              "fatigue" (game-change fat-before fat-after)
+              "social_bonus" 2
+              "joy" 1}))
+          (game-event "parttime" (str cname " 쇼핑몰 알바를 했습니다.") [(game-delta "잔고" "+76,960원") (game-delta "피로도" "+10")])))
+      true nil)))
+
+(defn game-work-apply [clone plan]
+  (let [cid (* 1 (get clone "id"))
+        company-id (get plan "company_id")]
+    (if (or (= company-id nil) (= company-id "") (= company-id "none"))
+      nil
+      (let [co-name (game-company-name company-id)]
+        (do
+          (game-log-add cid "work" (str company-id) "직장 계획 확인" {"company_id" company-id})
+          (game-event "work" (str (get clone "name") " 직장 계획을 확인했습니다.") [(game-delta "회사" co-name)]))))))
+
+(defn game-life-apply [clone plan]
+  (let [cid (* 1 (get clone "id"))
+        cname (get clone "name")
+        action (get plan "life_action")]
+    (cond
+      (or (= action nil) (= action "") (= action "none")) nil
+      (= action "rest")
+        (let [fat-before (game-fatigue-get cid)]
+        (do
+          (fatigue-add DB cid -20)
+          (needs-raise DB cid "fun" 3)
+          (needs-satisfy DB cid "rest" 20)
+          (let [fat-after (game-fatigue-get cid)]
+            (game-log-add cid "life" action "휴식 실행" {
+              "fatigue" (game-change fat-before fat-after)
+              "joy" 3
+              "rest" -20}))
+          (game-event "life" (str cname " 휴식했습니다.") [(game-delta "피로도" "-20") (game-delta "즐거움" "+3")])))
+      (= action "talk")
+        (let [fat-before (game-fatigue-get cid)]
+        (do
+          (fatigue-add DB cid 3)
+          (needs-satisfy DB cid "loneliness" 8)
+          (game-growth-add cid "social_bonus" 1)
+          (db_insert DB "clone_memories" {"clone_id" cid "target_id" 0 "event_type" "game-talk" "weight" 3 "detail" "게임 조작으로 대화를 나눴다." "created_at" (now_iso)})
+          (let [fat-after (game-fatigue-get cid)]
+            (game-log-add cid "life" action "대화 실행" {
+              "fatigue" (game-change fat-before fat-after)
+              "social" 5
+              "social_bonus" 1
+              "loneliness" -8
+              "memory" 1}))
+          (game-event "life" (str cname " 대화를 나눴습니다.") [(game-delta "사회성" "+5") (game-delta "외로움" "-8")])))
+      (= action "shopping")
+        (let [bal-before (game-balance-get cid)]
+        (do
+          (db_exec DB "UPDATE clones SET balance=MAX(0,balance-5000) WHERE id=?" [cid])
+          (game-bank-log-add cid "shopping" -5000 "생활 행동: 쇼핑")
+          (game-shop-log-add cid "게임 쇼핑" 5000 "생활 쇼핑")
+          (needs-raise DB cid "fun" 8)
+          (let [bal-after (game-balance-get cid)]
+            (game-log-add cid "life" action "쇼핑 실행" {
+              "balance" (game-change bal-before bal-after)
+              "joy" 8}))
+          (game-event "life" (str cname " 쇼핑했습니다.") [(game-delta "잔고" "-5,000원") (game-delta "즐거움" "+8")])))
+      (= action "interview")
+        (do
+          (db_insert DB "clone_memories" {"clone_id" cid "target_id" 0 "event_type" "interview" "weight" 5 "detail" (str cname " 게임 조작 인터뷰: " (if (= (get clone "personality") "CREATOR") "나는 만들기 위해 태어났다." "오늘의 나를 기록했다.")) "created_at" (now_iso)})
+          (game-log-add cid "life" action "인터뷰 기록" {"memory" 1 "identity" 1})
+          (game-event "life" (str cname " 인터뷰 기록을 남겼습니다.") [(game-delta "기억" "+1")]))
+      (= action "free")
+        (do
+          (fatigue-add DB cid 1)
+          (needs-raise DB cid "fun" 1)
+          (needs-raise DB cid "curiosity" 1)
+          (game-log-add cid "life" action "자유행동 실행" {"fatigue" 1 "joy" 1 "curiosity" 1})
+          (game-event "life" (str cname " 자유행동을 했습니다.") [(game-delta "즐거움" "+1") (game-delta "호기심" "+1")]))
+      true nil)))
+
+(defn game-tool-apply [clone plan]
+  (let [cid (* 1 (get clone "id"))
+        cname (get clone "name")
+        tool (get plan "tool_id")
+        tool-name (game-tool-name tool)]
+    (cond
+      (or (= tool nil) (= tool "") (= tool "none")) nil
+      (= tool "sketchbook")
+        (do
+          (game-growth-add cid "creativity_bonus" 2)
+          (game-log-add cid "tool" tool "도구 사용: 스케치북" {"tool_id" tool "creativity_bonus" 2})
+          (game-event "tool" (str cname " 스케치북을 사용했습니다.") [(game-delta "창의력 보정" "+2")]))
+      (= tool "tablet")
+        (let [bal-before (game-balance-get cid)]
+        (do
+          (db_exec DB "UPDATE clones SET balance=MAX(0,balance-5000) WHERE id=?" [cid])
+          (game-bank-log-add cid "tool_purchase" -5000 "도구 사용: 태블릿")
+          (game-shop-log-add cid "도구" 5000 "태블릿")
+          (game-growth-add cid "creativity_bonus" 3)
+          (let [bal-after (game-balance-get cid)]
+            (game-log-add cid "tool" tool "도구 사용: 태블릿" {
+              "tool_id" tool
+              "creativity_bonus" 3
+              "balance" (game-change bal-before bal-after)}))
+          (game-event "tool" (str cname " 태블릿을 사용했습니다.") [(game-delta "창의력 보정" "+3") (game-delta "잔고" "-5,000원")])))
+      (= tool "laptop")
+        (do
+          (game-growth-add cid "focus_bonus" 3)
+          (game-log-add cid "tool" tool "도구 사용: 노트북" {"tool_id" tool "focus_bonus" 3})
+          (game-event "tool" (str cname " 노트북을 사용했습니다.") [(game-delta "집중 보정" "+3")]))
+      (= tool "workbook")
+        (let [fat-before (game-fatigue-get cid)]
+        (do
+          (fatigue-add DB cid 1)
+          (game-growth-add cid "focus_bonus" 2)
+          (let [fat-after (game-fatigue-get cid)]
+            (game-log-add cid "tool" tool "도구 사용: 문제집" {
+              "tool_id" tool
+              "focus_bonus" 2
+              "fatigue" (game-change fat-before fat-after)}))
+          (game-event "tool" (str cname " 문제집을 사용했습니다.") [(game-delta "집중 보정" "+2") (game-delta "피로도" "+1")])))
+      (= tool "ai_tutor")
+        (let [fat-before (game-fatigue-get cid)
+              prog-before (char-num (get (game-study-summary cid) "progress") 0)]
+        (do
+          (fatigue-add DB cid 2)
+          (db_exec DB "UPDATE school_log SET mastery_recent=MIN(99.0, mastery_recent+1.5) WHERE clone_id=? AND graduated=0" [cid])
+          (game-growth-add cid "study_progress_bonus" 1.5)
+          (let [fat-after (game-fatigue-get cid)
+                prog-after (char-num (get (game-study-summary cid) "progress") 0)]
+            (game-log-add cid "tool" tool "도구 사용: AI 튜터" {
+              "tool_id" tool
+              "study_progress" (game-change prog-before prog-after)
+              "study_progress_bonus" 1.5
+              "fatigue" (game-change fat-before fat-after)}))
+          (game-event "tool" (str cname " AI 튜터를 사용했습니다.") [(game-delta "도구 보정" "+1.5%") (game-delta "피로도" "+2")])))
+      (= tool "microphone")
+        (do
+          (game-growth-add cid "social_bonus" 3)
+          (game-log-add cid "tool" tool "도구 사용: 마이크" {"tool_id" tool "social_bonus" 3})
+          (game-event "tool" (str cname " 마이크를 사용했습니다.") [(game-delta "사회성 보정" "+3")]))
+      (= tool "shoes")
+        (let [fat-before (game-fatigue-get cid)]
+        (do
+          (fatigue-add DB cid -1)
+          (game-growth-add cid "stamina_bonus" 2)
+          (game-growth-add cid "stress_bonus" -1)
+          (let [fat-after (game-fatigue-get cid)]
+            (game-log-add cid "tool" tool "도구 사용: 운동화" {
+              "tool_id" tool
+              "stamina_bonus" 2
+              "stress_bonus" -1
+              "fatigue" (game-change fat-before fat-after)}))
+          (game-event "tool" (str cname " 운동화를 사용했습니다.") [(game-delta "체력 보정" "+2") (game-delta "스트레스" "-1")])))
+      (= tool "snack")
+        (let [bal-before (game-balance-get cid)]
+        (do
+          (db_exec DB "UPDATE clones SET balance=MAX(0,balance-1000) WHERE id=?" [cid])
+          (game-bank-log-add cid "tool_purchase" -1000 "도구 사용: 간식")
+          (game-shop-log-add cid "도구" 1000 "간식")
+          (needs-raise DB cid "fun" 3)
+          (let [bal-after (game-balance-get cid)]
+            (game-log-add cid "tool" tool "도구 사용: 간식" {
+              "tool_id" tool
+              "joy" 3
+              "balance" (game-change bal-before bal-after)}))
+          (game-event "tool" (str cname " 간식을 사용했습니다.") [(game-delta "즐거움" "+3") (game-delta "잔고" "-1,000원")])))
+      (= tool "diary")
+        (let [fat-before (game-fatigue-get cid)]
+        (do
+          (fatigue-add DB cid -1)
+          (game-growth-add cid "stress_bonus" -1)
+          (db_insert DB "clone_memories" {"clone_id" cid "target_id" 0 "event_type" "diary" "weight" 2 "detail" "오늘의 도구: 일기장을 사용해 하루를 기록했다." "created_at" (now_iso)})
+          (let [fat-after (game-fatigue-get cid)]
+            (game-log-add cid "tool" tool "도구 사용: 일기장" {
+              "tool_id" tool
+              "memory" 1
+              "stress_bonus" -1
+              "fatigue" (game-change fat-before fat-after)}))
+          (game-event "tool" (str cname " 일기장에 하루를 기록했습니다.") [(game-delta "기억" "+1") (game-delta "스트레스" "-1")])))
+      true
+        (do
+          (game-log-add cid "tool" tool (str "도구 사용: " tool-name) {"tool_id" tool})
+          (game-event "tool" (str cname " " tool-name "을 사용했습니다.") [(game-delta "도구" tool-name)])))))
+
+(defn game-run-manual-plan [clone-id]
+  (let [cid (game-int clone-id 0)
+        clone (clone-get DB cid)]
+    (if (= clone nil)
+      nil
+      (let [plan (game-plan-get cid)
+            events (filter (fn [e] (not (= e nil))) [
+              (game-parttime-apply clone plan)
+              (game-work-apply clone plan)
+              (game-study-apply clone plan)
+              (game-life-apply clone plan)
+              (game-tool-apply clone plan)])]
+        events))))
+
+(defn game-plan-has-value [v]
+  (not (or (= v nil) (= v "") (= v "none"))))
+
+(defn game-plan-active? [plan]
+  (or
+    (game-plan-has-value (get plan "parttime_job"))
+    (game-plan-has-value (get plan "company_id"))
+    (game-plan-has-value (get plan "study_mode"))
+    (game-plan-has-value (get plan "life_action"))
+    (game-plan-has-value (get plan "tool_id"))))
+
+(defn game-recent-log-count [clone-id action-type minutes]
+  (let [rows (db_query DB
+        "SELECT COUNT(*) as c FROM game_action_logs
+         WHERE clone_id=? AND action_type=?
+           AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now',?)"
+        [clone-id action-type (str "-" minutes " minutes")])]
+    (if (> (length rows) 0) (* 1 (get (nth rows 0) "c")) 0)))
+
+(defn game-auto-plan-ready? [clone-id]
+  (= (game-recent-log-count clone-id "manual_auto_tick" 10) 0))
+
+(defn game-auto-skip-log-ready? [clone-id]
+  (= (game-recent-log-count clone-id "plan_skipped_cooldown" 10) 0))
+
+(defn game-run-manual-plan-source [clone-id source]
+  (let [cid (game-int clone-id 0)
+        events (game-run-manual-plan cid)
+        plan (game-plan-get cid)
+        action-type (cond
+          (= source "auto_tick") "manual_auto_tick"
+          (= source "manual_tick") "manual_tick"
+          (= source "manual_button") "manual_button"
+          true "manual_plan")
+        log-id (game-log-add cid action-type "manual_plan" "계획 반영" {
+          "source" source
+          "event_count" (length events)
+          "parttime_job" (get plan "parttime_job")
+          "company_id" (get plan "company_id")
+          "study_mode" (get plan "study_mode")
+          "life_action" (get plan "life_action")
+          "tool_id" (get plan "tool_id")})]
+    events))
+
+(defn game-auto-plans-tick []
+  (let [clones (clones-list DB)]
+    (flatten (map (fn [c]
+      (let [cid (get c "id")
+            plan (game-plan-get cid)]
+        (if (not (game-plan-active? plan))
+          []
+          (if (game-auto-plan-ready? cid)
+            (do
+              (println (str "  [🎮계획반영] " (get c "name") " auto_tick"))
+              (game-run-manual-plan-source cid "auto_tick"))
+            (do
+              (if (game-auto-skip-log-ready? cid)
+                (game-log-add cid "plan_skipped_cooldown" "manual_plan" "계획 쿨다운 스킵" {"source" "auto_tick" "cooldown_minutes" 10})
+                nil)
+              [])))))
+      clones))))
+
+(defn game-day-summary [clone-id events]
+  (let [cid (game-int clone-id 0)
+        clone (clone-get DB cid)
+        plan (game-plan-get cid)
+        study (game-study-summary cid)
+        fat-rows (db_query DB "SELECT level FROM clone_fatigue WHERE clone_id=?" [cid])
+        needs-rows (db_query DB "SELECT * FROM clone_needs WHERE clone_id=?" [cid])
+        fatigue (if (> (length fat-rows) 0) (floor (* 1.0 (get (nth fat-rows 0) "level"))) 0)
+        needs (if (> (length needs-rows) 0) (nth needs-rows 0) nil)
+        event-count (length events)
+        mood (char-mood needs fatigue)
+        grade (cond
+          (>= event-count 4) "완전한 하루"
+          (>= event-count 2) "괜찮은 하루"
+          (> event-count 0) "짧은 하루"
+          true "변화 없음")
+        log-id (game-log-add cid "day_summary" "manual_plan" "하루 정산" {
+          "event_count" event-count
+          "parttime_job" (get plan "parttime_job")
+          "company_id" (get plan "company_id")
+          "study_mode" (get plan "study_mode")
+          "life_action" (get plan "life_action")
+          "tool_id" (get plan "tool_id")
+          "fatigue" fatigue
+          "mood" mood
+          "study_progress" (round (char-num (get study "progress") 0))})]
+    {"title" "하루 정산"
+     "log_id" log-id
+     "grade" grade
+     "message" (str (get clone "name") "의 하루가 정산되었습니다.")
+     "mood" mood
+     "fatigue" fatigue
+     "study_progress" (round (char-num (get study "progress") 0))
+     "balance" (char-num (get clone "balance") 0)
+     "plan" {
+       "parttime_job" (get plan "parttime_job")
+       "company_id" (get plan "company_id")
+       "study_mode" (get plan "study_mode")
+       "life_action" (get plan "life_action")
+       "tool_id" (get plan "tool_id")}
+     "highlights" (map (fn [e] (get e "message")) events)}))
+
+(defn game-plan-save-row [clone-id parttime-job company-id study-mode life-action tool-id]
+  (db_exec DB
+    "INSERT OR REPLACE INTO clone_manual_plans
+      (clone_id, parttime_job, company_id, study_mode, life_action, tool_id, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)"
+    [clone-id parttime-job company-id study-mode life-action tool-id (now_iso)]))
+
+(defn game-study-summary [clone-id]
+  (nth (db_query DB
+    "SELECT COALESCE(MIN(CASE WHEN graduated=0 THEN stage END), MAX(stage), 1) as stage,
+            COALESCE(AVG(mastery_recent),0) as progress,
+            COALESCE(SUM(graduated),0) as graduated,
+            COUNT(*) as lessons,
+            COALESCE(SUM(quiz_count),0) as quizzes
+     FROM school_log WHERE clone_id=?" [clone-id]) 0))
+
+(defn game-companies []
+  (db_query DB
+    "SELECT co.id, co.name, co.industry as type,
+            COALESCE(cf.balance,0) as balance,
+            COALESCE(cf.loan_amount,0) as loan_balance,
+            COALESCE(cf.credit_score,70) as credit_score
+     FROM companies co
+     LEFT JOIN company_finance cf ON cf.company_id=co.id
+     ORDER BY co.id" []))
+
+(defn game-parttime-slots []
+  (map (fn [jid]
+    (let [job (pt-job jid)
+          working (pt-worker-count DB jid)
+          cap (* 1 (get job "max"))]
+      {"id" (pt-ui-id jid)
+       "name" (get job "name")
+       "capacity" cap
+       "working" working
+       "status" (if (< working cap) "공고중" "마감")
+       "hourly_wage" 9620
+       "fatigue_delta" (if (= jid "cvs") 12 10)
+       "income_estimate" (get job "pay")}))
+    PT-JOB-LIST))
+
+(defn game-clone-summary-rows []
+  (db_query DB
+    "SELECT c.id, c.name, c.personality, c.points, c.balance,
+            cj.job_name as job,
+            COALESCE(cj.work_hours,0) as work_hours,
+            COALESCE(cf.name,'') as company,
+            COALESCE(f.level,0) as fatigue,
+            COALESCE(n.loneliness,0) as lonely,
+            COALESCE(n.anxiety,0) as anxiety,
+            COALESCE(n.ambition,0) as ambition,
+            COALESCE(n.curiosity,0) as curiosity,
+            COALESCE(n.fun,0) as joy
+     FROM clones c
+     LEFT JOIN clone_jobs cj ON cj.clone_id=c.id
+     LEFT JOIN clone_fatigue f ON f.clone_id=c.id
+     LEFT JOIN clone_needs n ON n.clone_id=c.id
+     LEFT JOIN company_members cm ON cm.clone_id=c.id AND cm.is_fired=0
+     LEFT JOIN companies cf ON cf.id=cm.company_id
+     ORDER BY c.id" []))
+
+(defn handle-character-api [req]
+  (let [id    (server_req_param req "id")
+        clone (clone-get DB id)]
+    (if (= clone nil)
+      (server_status 404 {"error" "not_found"})
+      (let [persona (get clone "personality")
+            needs-rows (db_query DB "SELECT * FROM clone_needs WHERE clone_id=?" [id])
+            needs (if (> (length needs-rows) 0) (nth needs-rows 0) nil)
+            identity-rows (db_query DB "SELECT * FROM clone_identity WHERE clone_id=?" [id])
+            identity (if (> (length identity-rows) 0) (nth identity-rows 0) nil)
+            fat-rows (db_query DB "SELECT level FROM clone_fatigue WHERE clone_id=?" [id])
+            fatigue (if (> (length fat-rows) 0) (floor (* 1.0 (get (nth fat-rows 0) "level"))) 0)
+            growth-row (game-growth-get id)
+            stamina (game-clamp100 (+ (max 0 (- 100 fatigue)) (char-num (get growth-row "stamina_bonus") 0)))
+            focus (game-clamp100 (+ (char-stat-base persona "focus") (char-num (get growth-row "focus_bonus") 0)))
+            creativity (game-clamp100 (+ (char-stat-base persona "creativity") (char-num (get growth-row "creativity_bonus") 0)))
+            social (game-clamp100 (+ (char-stat-base persona "social") (char-num (get growth-row "social_bonus") 0)))
+            anxiety (if (= needs nil) 20 (* 1.0 (get needs "anxiety")))
+            stress (game-clamp100 (+ (floor (/ (+ fatigue anxiety) 2)) (char-num (get growth-row "stress_bonus") 0)))
+            job-rows (db_query DB
+              "SELECT cj.*, cm.rank_name, cm.company_id, cm.today_status, cm.attitude_score,
+                      cm.consecutive_absent, co.name as company_name, co.industry
+               FROM clone_jobs cj
+               LEFT JOIN company_members cm ON cm.clone_id=cj.clone_id AND cm.is_fired=0
+               LEFT JOIN companies co ON co.id=cm.company_id
+               WHERE cj.clone_id=?" [id])
+            job (if (> (length job-rows) 0) (nth job-rows 0) nil)
+            co-id (if (= job nil) 0 (char-num (get job "company_id") 0))
+            finance-rows (if (> co-id 0)
+              (db_query DB "SELECT * FROM company_finance WHERE company_id=?" [co-id])
+              [])
+            finance (if (> (length finance-rows) 0) (nth finance-rows 0) nil)
+            today-income (get (nth (db_query DB
+              "SELECT COALESCE(SUM(wage),0) as total FROM work_logs
+               WHERE clone_id=? AND date(created_at)=date('now')" [id]) 0) "total")
+            school-row (nth (db_query DB
+              "SELECT COALESCE(MIN(CASE WHEN graduated=0 THEN stage END), MAX(stage), 1) as stage,
+                      COALESCE(AVG(mastery_recent),0) as progress,
+                      COALESCE(SUM(graduated),0) as graduated,
+                      COUNT(*) as lessons,
+                      COALESCE(SUM(quiz_count),0) as quizzes
+               FROM school_log WHERE clone_id=?" [id]) 0)
+            memories (db_query DB
+              "SELECT event_type as type,
+                      CASE
+                        WHEN event_type LIKE 'interview%' THEN '인터뷰'
+                        WHEN event_type='work_done' THEN '일을 마침'
+                        WHEN event_type LIKE '%shop%' THEN '쇼핑 기록'
+                        WHEN event_type LIKE '%talk%' OR event_type LIKE '%reply%' THEN '대화 기억'
+                        ELSE event_type
+                      END as title,
+                      detail,
+                      CASE
+                        WHEN weight > 0 THEN '+' || CAST(ROUND(weight) AS TEXT)
+                        WHEN weight < 0 THEN CAST(ROUND(weight) AS TEXT)
+                        ELSE ''
+                      END as delta,
+                      created_at
+               FROM clone_memories
+               WHERE clone_id=?
+               ORDER BY id DESC LIMIT 3" [id])
+            shopping (db_query DB
+              "SELECT place as type, item as title,
+                      place || ' ' || item || ' ' || amount || '원' as detail,
+                      CAST(amount AS TEXT) || '원' as delta,
+                      created_at
+               FROM shop_logs WHERE clone_id=? ORDER BY id DESC LIMIT 2" [id])
+            rels (db_query DB
+              "SELECT c.id as target_id, c.name,
+                      CAST(MAX(0, MIN(100, 50 + SUM(cm.weight))) AS INTEGER) as score,
+                      CASE
+                        WHEN SUM(cm.weight) >= 30 THEN '친구'
+                        WHEN SUM(cm.weight) >= 15 THEN '신뢰'
+                        WHEN SUM(cm.weight) >= 5 THEN '친밀'
+                        ELSE '보통'
+                      END as label
+               FROM clone_memories cm
+               JOIN clones c ON c.id=cm.target_id
+               WHERE cm.clone_id=? AND cm.target_id IS NOT NULL AND cm.target_id<>cm.clone_id AND cm.target_id>0
+               GROUP BY cm.target_id
+               ORDER BY SUM(cm.weight) DESC LIMIT 4" [id])
+            worst-rels (db_query DB
+              "SELECT c.id as target_id, c.name,
+                      CAST(MAX(-100, MIN(100, SUM(cm.weight))) AS REAL) as score,
+                      CASE
+                        WHEN SUM(cm.weight) <= -30 THEN '최악'
+                        WHEN SUM(cm.weight) <= -10 THEN '불편'
+                        ELSE '보통'
+                      END as grade
+               FROM clone_memories cm
+               JOIN clones c ON c.id=cm.target_id
+               WHERE cm.clone_id=? AND cm.target_id IS NOT NULL AND cm.target_id<>cm.clone_id AND cm.target_id>0
+               GROUP BY cm.target_id
+               HAVING SUM(cm.weight) < 0
+               ORDER BY SUM(cm.weight) ASC LIMIT 3" [id])
+            exam-rows (db_query DB
+              "SELECT stage, score, passed, fail_reason, taken_at
+               FROM school_exams WHERE clone_id=? ORDER BY id DESC LIMIT 3" [id])
+            plan (game-plan-get id)
+            ineq-row (nth (db_query DB
+              "WITH r AS (SELECT COUNT(m.id) recv FROM clones c LEFT JOIN messages m ON m.to_id=c.id GROUP BY c.id),
+                    o AS (SELECT recv, ROW_NUMBER() OVER (ORDER BY recv) rn FROM r)
+               SELECT ROUND(2.0*SUM(rn*recv)/((SELECT COUNT(*) FROM o)*SUM(recv))-((SELECT COUNT(*) FROM o)+1.0)/(SELECT COUNT(*) FROM o),3) gini,
+                      ROUND((SELECT SUM(recv) FROM (SELECT recv FROM r ORDER BY recv DESC LIMIT 3)) * 100.0 / SUM(recv), 1) top3_pct
+               FROM o" []) 0)
+            clone-count (get (nth (db_query DB "SELECT COUNT(*) as c FROM clones" []) 0) "c")
+            total-income (get (nth (db_query DB
+              "SELECT COALESCE(SUM(wage),0) as total FROM work_logs WHERE date(created_at)=date('now')" []) 0) "total")
+            tick-row (nth (db_query DB
+              "SELECT CAST(COALESCE((SELECT value FROM village_config WHERE key='tick_count'),'0') AS INTEGER) as tick" []) 0)
+            village-day (floor (/ (* 1 (get tick-row "tick")) 30))
+            clone-out (merge clone {
+              "persona" (persona-label persona)
+              "job" (if (= job nil) "자유 클론" (char-text (get job "job_name") "자유 클론"))
+              "level" (+ 1 (floor (/ (* 1 (get clone "points")) 1000)))
+              "identity" {
+                "quote" (if (= identity nil) "" (get identity "self_intro"))
+                "values" (if (= identity nil) "" (get identity "clone_values"))
+                "fear" (if (= identity nil) "" (get identity "fear"))
+                "purpose" (if (= identity nil) "" (get identity "purpose"))}})]
+        (server_json {
+          "ok" true
+          "clone" clone-out
+          "status" {
+            "fatigue" fatigue
+            "fatigue_label" (if (> fatigue 70) "피곤" (if (> fatigue 35) "보통" "활발"))
+            "mood" (char-mood needs fatigue)
+            "needs" {
+              "lonely" (if (= needs nil) 0 (char-num (get needs "loneliness") 0))
+              "anxiety" (if (= needs nil) 0 (char-num (get needs "anxiety") 0))
+              "ambition" (if (= needs nil) 0 (char-num (get needs "ambition") 0))
+              "curiosity" (if (= needs nil) 0 (char-num (get needs "curiosity") 0))
+              "joy" (if (= needs nil) 0 (char-num (get needs "fun") 0))
+              "rest" (if (= needs nil) 0 (char-num (get needs "rest") 0))
+              "hunger" (if (= needs nil) 0 (char-num (get needs "hunger") 0))}
+            "stats" {
+              "stamina" stamina
+              "focus" focus
+              "creativity" creativity
+              "social" social
+              "stress" stress
+              "ambition" (if (= needs nil) 0 (char-num (get needs "ambition") 0))
+              "joy" (if (= needs nil) 0 (char-num (get needs "fun") 0))}}
+          "profile" {
+            "level" (+ 1 (floor (/ (* 1 (get clone "points")) 1000)))
+            "mood" (char-mood needs fatigue)
+            "fatigue" fatigue
+            "stamina" stamina
+            "focus" focus
+            "creativity" creativity
+            "social" social
+            "stress" stress}
+          "work" {
+            "job" (if (= job nil) "자유 클론" (char-text (get job "job_name") "자유 클론"))
+            "company_id" (if (= job nil) nil (char-num (get job "company_id") 0))
+            "company_name" (if (= job nil) "" (char-text (get job "company_name") ""))
+            "position" (if (= job nil) "" (char-text (get job "rank_name") ""))
+            "attendance" (if (= job nil) "none" (char-text (get job "today_status") "none"))
+            "attendance_score" (if (= job nil) 70 (char-num (get job "attitude_score") 70))
+            "absence_days" (if (= job nil) 0 (char-num (get job "consecutive_absent") 0))
+            "job_title" (if (= job nil) "자유 클론" (char-text (get job "job_name") "자유 클론"))
+            "company" (if (= job nil) "" (char-text (get job "company_name") ""))
+            "rank" (if (= job nil) "" (char-text (get job "rank_name") ""))
+            "today_hours" (if (= job nil) 0 (char-num (get job "work_hours") 0))
+            "target_hours" 8
+            "today_income" today-income}
+          "company" {
+            "name" (if (= job nil) "" (char-text (get job "company_name") ""))
+            "type" (if (= job nil) "" (char-text (get job "industry") ""))
+            "position" (if (= job nil) "" (char-text (get job "rank_name") ""))
+            "attendance" (if (= job nil) "none" (char-text (get job "today_status") "none"))
+            "attendance_score" (if (= job nil) 70 (char-num (get job "attitude_score") 70))
+            "absence_days" (if (= job nil) 0 (char-num (get job "consecutive_absent") 0))
+            "credit_score" (if (= finance nil) 70 (char-num (get finance "credit_score") 70))
+            "company_balance" (if (= finance nil) 0 (char-num (get finance "balance") 0))
+            "loan_balance" (if (= finance nil) 0 (char-num (get finance "loan_amount") 0))
+            "debt_ratio" (if (= finance nil) 0
+              (let [bal (char-num (get finance "balance") 0)
+                    loan (char-num (get finance "loan_amount") 0)]
+                (if (= (+ bal loan) 0) 0
+                  (min 100 (floor (* 100 (/ loan (+ bal loan))))))))}
+          "needs" needs
+          "fatigue" {"value" fatigue "label" (if (> fatigue 70) "피곤" (if (> fatigue 35) "보통" "활발"))}
+          "growth" {
+            "stage" (str "Stage" (char-num (get school-row "stage") 1))
+            "progress" (round (char-num (get school-row "progress") 0))
+            "graduated" (char-num (get school-row "graduated") 0)
+            "lessons" (char-num (get school-row "lessons") 0)
+            "quizzes" (char-num (get school-row "quizzes") 0)
+            "bonus" {
+              "study_progress_bonus" (char-num (get growth-row "study_progress_bonus") 0)
+              "focus_bonus" (char-num (get growth-row "focus_bonus") 0)
+              "creativity_bonus" (char-num (get growth-row "creativity_bonus") 0)
+              "social_bonus" (char-num (get growth-row "social_bonus") 0)
+              "stamina_bonus" (char-num (get growth-row "stamina_bonus") 0)
+              "stress_bonus" (char-num (get growth-row "stress_bonus") 0)}}
+          "game_growth" growth-row
+          "study" {
+            "stage" (str "Stage" (char-num (get school-row "stage") 1))
+            "progress" (round (char-num (get school-row "progress") 0))
+            "graduated_count" (char-num (get school-row "graduated") 0)
+            "lesson_count" (char-num (get school-row "lessons") 0)
+            "exam_status" (if (> (length exam-rows) 0) (if (= (get (nth exam-rows 0) "passed") 1) "합격" "불합격") "미응시")
+            "recent_quizzes" exam-rows}
+          "schedule" (char-schedule persona)
+          "memories" (concat memories shopping)
+          "recent_memories" (map (fn [m] {
+            "type" (get m "type")
+            "title" (get m "title")
+            "body" (get m "detail")
+            "created_at" (get m "created_at")})
+            (concat memories shopping))
+          "relationships" rels
+          "relationship_groups" {"best" rels "worst" worst-rels}
+          "manual_plan" {
+            "parttime_job" (get plan "parttime_job")
+            "company_id" (get plan "company_id")
+            "study_mode" (get plan "study_mode")
+            "life_action" (get plan "life_action")
+            "tool_id" (get plan "tool_id")}
+          "village" {
+            "gini" (get ineq-row "gini")
+            "day" village-day
+            "clone_count" clone-count
+            "today_total_income" total-income
+            "top3_message_share" (get ineq-row "top3_pct")}
+        })))))
+
+(defn handle-game-state [req]
+  (let [clones (game-clone-summary-rows)
+        tick-row (nth (db_query DB
+          "SELECT CAST(COALESCE((SELECT value FROM village_config WHERE key='tick_count'),'0') AS INTEGER) as tick" []) 0)
+        tick (* 1 (get tick-row "tick"))
+        ineq-row (nth (db_query DB
+          "WITH r AS (SELECT COUNT(m.id) recv FROM clones c LEFT JOIN messages m ON m.to_id=c.id GROUP BY c.id),
+                o AS (SELECT recv, ROW_NUMBER() OVER (ORDER BY recv) rn FROM r)
+           SELECT ROUND(2.0*SUM(rn*recv)/((SELECT COUNT(*) FROM o)*SUM(recv))-((SELECT COUNT(*) FROM o)+1.0)/(SELECT COUNT(*) FROM o),3) gini,
+                  ROUND((SELECT SUM(recv) FROM (SELECT recv FROM r ORDER BY recv DESC LIMIT 3)) * 100.0 / SUM(recv), 1) top3_pct
+           FROM o" []) 0)
+        isolated-count (get (nth (db_query DB
+          "WITH avg_recv AS (SELECT COUNT(*) * 1.0 / (SELECT COUNT(*) FROM clones) avgv FROM messages WHERE to_id IS NOT NULL)
+           SELECT COUNT(*) as c
+           FROM (
+             SELECT c.id, COUNT(m.id) recv
+             FROM clones c LEFT JOIN messages m ON m.to_id=c.id
+             GROUP BY c.id
+           ), avg_recv
+           WHERE recv < avgv * 0.3" []) 0) "c")]
+    (server_json {
+      "ok" true
+      "server_time" (now_iso)
+      "clones" clones
+      "time_scale" (config-get-scale DB)
+      "scale" (config-get-scale DB)
+      "village" {
+        "tick" tick
+        "day" (floor (/ tick 30))
+        "clone_count" (length clones)
+        "gini" (get ineq-row "gini")
+        "top3_message_share" (get ineq-row "top3_pct")
+        "isolated_count" isolated-count}
+      "companies" (game-companies)
+      "parttime_slots" (game-parttime-slots)
+      "ts" (now_iso)
+    })))
+
+(defn game-action-result [clone-id action-type target execute]
+  (let [cid (game-int clone-id 0)
+        clone (clone-get DB cid)]
+    (if (= clone nil)
+      nil
+      (if execute
+        (let [events (game-run-manual-plan-source cid "manual_button")
+              day-summary (game-day-summary cid events)
+              plan (game-plan-get cid)
+              log-id (game-log-add cid action-type target "오늘 계획 실행" {"execute" true "event_count" (length events) "tool_id" (get plan "tool_id")})
+              snapshot (nth (game-clone-summary-rows) (- cid 1))]
+          {"ok" true
+           "action_id" log-id
+           "clone_id" cid
+           "events" events
+           "day_summary" day-summary
+           "result" {
+             "title" "오늘 계획 실행"
+             "message" (str (get clone "name") "의 저장된 계획을 실행했습니다.")
+             "changes" [{"label" "실행 이벤트" "delta" (str (length events))}]}
+           "clone_snapshot" snapshot})
+        (let [cname (get clone "name")
+            title (cond
+              (= action-type "plan") "오늘 계획 저장"
+              (= action-type "parttime") "알바 계획 저장"
+              (= action-type "work") "직장 계획 저장"
+              (= action-type "study") (if execute "학습 실행 요청" "학습 계획 저장")
+              (= action-type "life") (if execute "생활 행동 요청" "생활 계획 저장")
+              "행동 요청")
+            msg (str cname " 조작 요청을 기록했습니다. 실제 자동틱 반영은 2차에서 연결됩니다.")
+            delta {"planned" true "execute" execute}
+            log-id (game-log-add cid action-type target title delta)
+            snapshot (nth (game-clone-summary-rows) (- cid 1))]
+        {"ok" true
+         "action_id" log-id
+         "clone_id" cid
+         "result" {
+           "title" title
+           "message" msg
+           "changes" [{"label" "계획" "delta" (char-text target "저장")}]}
+         "clone_snapshot" snapshot})))))
+
+(defn handle-game-logs [req]
+  (let [clone-id (server_req_query req "clone_id")
+        limit-q (server_req_query req "limit")
+        limit-v (if (or (= limit-q nil) (= limit-q "")) 20 (min 100 (max 1 (game-int limit-q 20))))
+        rows (if (= clone-id "")
+          (db_query DB (str "SELECT * FROM game_action_logs ORDER BY id DESC LIMIT " limit-v) [])
+          (db_query DB (str "SELECT * FROM game_action_logs WHERE clone_id=? ORDER BY id DESC LIMIT " limit-v) [clone-id]))]
+    (server_json {"ok" true "logs" rows})))
+
+(defn game-history-for [clone-id limit-v]
+  (let [cid (game-int clone-id 0)
+        logs (db_query DB
+          (str "SELECT * FROM game_action_logs WHERE clone_id=? ORDER BY id DESC LIMIT " limit-v)
+          [cid])
+        bank (db_query DB
+          "SELECT type, amount, memo, created_at FROM bank_logs WHERE clone_id=? ORDER BY id DESC LIMIT 8"
+          [cid])
+        shop (db_query DB
+          "SELECT place, item, amount, created_at FROM shop_logs WHERE clone_id=? ORDER BY id DESC LIMIT 8"
+          [cid])
+        school (game-study-summary cid)
+        growth (game-growth-get cid)
+        memories (db_query DB
+          "SELECT event_type, detail, created_at FROM clone_memories WHERE clone_id=? ORDER BY id DESC LIMIT 8"
+          [cid])]
+    {"ok" true
+     "clone_id" cid
+     "logs" logs
+     "bank_logs" bank
+     "shop_logs" shop
+     "school" school
+     "growth" growth
+     "memories" memories}))
+
+(defn handle-game-history [req]
+  (let [clone-id (server_req_param req "clone_id")
+        limit-q (server_req_query req "limit")
+        limit-v (if (or (= limit-q nil) (= limit-q "")) 30 (min 100 (max 1 (game-int limit-q 30))))]
+    (server_json (game-history-for clone-id limit-v))))
+
+(defn handle-game-growth [req]
+  (let [clone-id (server_req_param req "clone_id")
+        cid (game-int clone-id 0)]
+    (server_json {
+      "ok" true
+      "clone_id" cid
+      "school" (game-study-summary cid)
+      "growth" (game-growth-get cid)
+      "history" (get (game-history-for cid 20) "logs")})))
+
+(defn handle-game-plan-save [req]
+  (let [body (game-body req)
+        clone-id (game-int (game-param req body "clone_id" "clone_id" (server_req_query req "id")) 0)
+        plan (get body "plan")
+        parttime (if (= plan nil) (game-param req body "parttime_job" "parttime_job" nil) (get plan "parttime_job"))
+        company (if (= plan nil) (game-param req body "company_id" "company_id" nil) (get plan "company_id"))
+        study (if (= plan nil) (game-param req body "study_mode" "study_mode" nil) (get plan "study_mode"))
+        life (if (= plan nil) (game-param req body "life_action" "life_action" nil) (get plan "life_action"))
+        tool (if (= plan nil) (game-param req body "tool_id" "tool_id" nil) (get plan "tool_id"))
+        clone (clone-get DB clone-id)]
+    (if (= clone nil)
+      (game-error "CLONE_NOT_FOUND" "해당 클론을 찾을 수 없습니다.")
+      (do
+        (game-plan-save-row clone-id parttime company study life tool)
+        (let [log-id (game-log-add clone-id "plan_save" "manual_plan" "오늘 계획 저장" {"parttime_job" parttime "company_id" company "study_mode" study "life_action" life "tool_id" tool})]
+          (server_json {
+            "ok" true
+            "clone_id" clone-id
+            "message" (str (get clone "name") "의 오늘 계획을 저장했습니다.")
+            "plan" {"parttime_job" parttime "company_id" company "study_mode" study "life_action" life "tool_id" tool}
+            "log" {"id" log-id "action_type" "plan_save" "result" "오늘 계획 저장"}}))))))
+
+(defn handle-game-action [req]
+  (let [body (game-body req)
+        clone-id (game-int (game-param req body "clone_id" "clone_id" (server_req_query req "id")) 0)
+        action-type (game-param req body "action_type" "action_type" "life")
+        action (game-param req body "action" "action" nil)
+        target (game-param req body "target" "target" action)
+        execute (if (= (get body "execute") nil) false (get body "execute"))
+        result (game-action-result clone-id action-type target execute)]
+    (if (= result nil)
+      (game-error "CLONE_NOT_FOUND" "해당 클론을 찾을 수 없습니다.")
+      (server_json result))))
+
+(defn handle-game-parttime-options [req]
+  (server_json {"ok" true "options" (concat [
+    {"id" "none" "name" "알바 안 함" "fatigue_delta" 0 "income_estimate" 0}]
+    (game-parttime-slots))}))
+
+(defn handle-game-work-options [req]
+  (server_json {"ok" true "companies" (map (fn [co] {
+    "id" (get co "id")
+    "name" (get co "name")
+    "type" (get co "type")
+    "recommended_persona" (cond
+      (= (get co "type") "media") ["COMMUNICATOR" "LEADER"]
+      (= (get co "type") "research") ["RESEARCHER" "ANALYZER"]
+      (= (get co "type") "creative") ["CREATOR"]
+      [])})
+    (game-companies))}))
+
+(defn handle-game-study-options [req]
+  (let [clone-id (server_req_param req "clone_id")
+        study (game-study-summary clone-id)
+        progress (char-num (get study "progress") 0)]
+    (server_json {
+      "ok" true
+      "clone_id" clone-id
+      "current" {
+        "stage" (str "Stage" (char-num (get study "stage") 1))
+        "progress" progress
+        "graduated_count" (char-num (get study "graduated") 0)
+        "lesson_count" (char-num (get study "lessons") 0)}
+      "options" [
+        {"id" "none" "name" "학습 안 함" "fatigue_delta" 0 "focus_delta" 0}
+        {"id" "review" "name" "현재 Stage 복습" "fatigue_delta" 3 "focus_delta" 1}
+        {"id" "quiz" "name" "다음 퀴즈 진행" "fatigue_delta" 6 "focus_delta" 3 "progress_delta" 1.2}
+        {"id" "exam" "name" "시험 응시" "fatigue_delta" 12 "focus_delta" 5 "can_execute" (>= progress 80) "reason" (if (>= progress 80) "" "진행률 80% 이상 필요")}
+        {"id" "intensive" "name" "집중 학습" "fatigue_delta" 15 "focus_delta" 8 "progress_delta" 3.0}]})))
+
+(defn handle-game-life-options [req]
+  (server_json {"ok" true "options" [
+    {"id" "rest" "name" "휴식" "fatigue_delta" -20 "joy_delta" 3}
+    {"id" "talk" "name" "대화" "social_delta" 5 "fatigue_delta" 3}
+    {"id" "shopping" "name" "쇼핑" "balance_delta" -5000 "joy_delta" 8}
+    {"id" "interview" "name" "인터뷰" "memory" true "identity_delta" 1}
+    {"id" "free" "name" "자유행동" "random_event" true}]}))
+
+(defn handle-game-parttime-assign [req]
+  (let [body (game-body req)
+        clone-id (game-int (game-param req body "clone_id" "clone_id" (server_req_query req "id")) 0)
+        job (pt-game-id (game-param req body "job" "job" (server_req_query req "action")))
+        plan (game-plan-get clone-id)]
+    (do
+      (game-plan-save-row clone-id (pt-ui-id job) (get plan "company_id") (get plan "study_mode") (get plan "life_action") (get plan "tool_id"))
+      (server_json (game-action-result clone-id "parttime" (pt-ui-id job) false)))))
+
+(defn handle-game-work-assign [req]
+  (let [body (game-body req)
+        clone-id (game-int (game-param req body "clone_id" "clone_id" (server_req_query req "id")) 0)
+        company (game-param req body "company_id" "company_id" (game-param req body "target" "target" nil))
+        plan (game-plan-get clone-id)]
+    (do
+      (game-plan-save-row clone-id (get plan "parttime_job") company (get plan "study_mode") (get plan "life_action") (get plan "tool_id"))
+      (server_json (game-action-result clone-id "work" company false)))))
+
+(defn handle-game-study-assign [req]
+  (let [body (game-body req)
+        clone-id (game-int (game-param req body "clone_id" "clone_id" (server_req_query req "id")) 0)
+        mode (game-param req body "mode" "mode" (server_req_query req "action"))
+        plan (game-plan-get clone-id)]
+    (do
+      (game-plan-save-row clone-id (get plan "parttime_job") (get plan "company_id") mode (get plan "life_action") (get plan "tool_id"))
+      (server_json (game-action-result clone-id "study" mode false)))))
+
+(defn handle-game-study-execute [req]
+  (let [body (game-body req)
+        clone-id (game-int (game-param req body "clone_id" "clone_id" (server_req_query req "id")) 0)
+        mode (game-param req body "mode" "mode" (server_req_query req "action"))]
+    (server_json (game-action-result clone-id "study" mode true))))
+
+(defn handle-game-life-action [req]
+  (let [body (game-body req)
+        clone-id (game-int (game-param req body "clone_id" "clone_id" (server_req_query req "id")) 0)
+        action (game-param req body "action" "action" "free")
+        plan (game-plan-get clone-id)]
+    (do
+      (if (not (= action "scale"))
+        (game-plan-save-row clone-id (get plan "parttime_job") (get plan "company_id") (get plan "study_mode") action (get plan "tool_id"))
+        nil)
+      (server_json (game-action-result clone-id "life" action true)))))
+
+(defn handle-game-tick [req]
+  (let [body (game-body req)
+        scope (game-param req body "scope" "scope" "clone")
+        clone-id (game-int (game-param req body "clone_id" "clone_id" (server_req_query req "id")) 0)]
+    (if (= scope "all")
+      (let [clones (clones-list DB)
+            events (flatten (map (fn [c] (game-run-manual-plan-source (get c "id") "manual_tick")) clones))]
+        (server_json {"ok" true "scope" "all" "events" events}))
+      (let [clone (clone-get DB clone-id)]
+        (if (= clone nil)
+          (game-error "CLONE_NOT_FOUND" "해당 클론을 찾을 수 없습니다.")
+          (let [events (game-run-manual-plan-source clone-id "manual_tick")
+                day-summary (game-day-summary clone-id events)]
+            (server_json {"ok" true "scope" "clone" "clone_id" clone-id "events" events "day_summary" day-summary})))))))
+
 (defn handle-inbox-activity [req]
   (server_json {
     "recent_read" (msg-recent-read DB 40)
@@ -366,7 +1536,7 @@
     (server_json {"ok" 1 "data" status})))
 
 ;; ── 클론 채팅방 (HTML) ────────────────────────────────────
-(define ROOM-HTML-PATH "/home/kimjin/kim/Desktop/kim/01_Active_Projects/ai-village-fl/app/room.html")
+(define ROOM-HTML-PATH "app/room.html")
 
 (defn handle-clone-room [req]
   (server_html (file_read ROOM-HTML-PATH)))
@@ -667,13 +1837,13 @@
 ;; ── 기타 핸들러 ──────────────────────────────────────
 
 (defn handle-dashboard [req]
-  (server_html (file_read "/home/kimjin/kim/Desktop/kim/01_Active_Projects/ai-village-fl/app/dashboard.html")))
+  (server_html (file_read "app/dashboard.html")))
 
 (defn handle-live [req]
-  (server_html (file_read "/home/kimjin/kim/Desktop/kim/01_Active_Projects/ai-village-fl/app/live.html")))
+  (server_html (file_read "app/live.html")))
 
 (defn handle-village [req]
-  (server_html (file_read "/home/kimjin/kim/Desktop/kim/01_Active_Projects/ai-village-fl/app/village.html")))
+  (server_html (file_read "app/village.html")))
 
 (defn handle-tick [req]
   (do
@@ -681,7 +1851,7 @@
     (let [msg-cnt (get (nth (db_query DB "SELECT COUNT(*) c FROM messages" []) 0) "c")
           gini-r  (nth (db_query DB "WITH r AS (SELECT COUNT(m.id) recv FROM clones c LEFT JOIN messages m ON m.to_id=c.id GROUP BY c.id), o AS (SELECT recv, ROW_NUMBER() OVER (ORDER BY recv) rn FROM r) SELECT ROUND(2.0*SUM(rn*recv)/((SELECT COUNT(*) FROM o)*SUM(recv))-((SELECT COUNT(*) FROM o)+1.0)/(SELECT COUNT(*) FROM o),4) gini FROM o" []) 0)
           snap    (json_stringify {"type" "tick" "ts" (now_iso) "msg_total" msg-cnt "gini" (get gini-r "gini")})]
-      (sse_broadcast snap))
+      nil)
     (server_json {"status" "ok" "ts" (now_iso)})))
 
 (defn handle-health [req]
@@ -806,6 +1976,24 @@
 (server_get  "/"                "handle-dashboard")
 (server_get  "/live"           "handle-live")
 (server_get  "/status"          "handle-status")
+(server_get  "/api/character/:id" "handle-character-api")
+(server_get  "/api/game/state"  "handle-game-state")
+(server_get  "/api/game/clone/:id" "handle-character-api")
+(server_get  "/api/game/logs" "handle-game-logs")
+(server_get  "/api/game/history/:clone_id" "handle-game-history")
+(server_get  "/api/game/growth/:clone_id" "handle-game-growth")
+(server_get  "/api/game/parttime/options" "handle-game-parttime-options")
+(server_get  "/api/game/work/options" "handle-game-work-options")
+(server_get  "/api/game/study/options/:clone_id" "handle-game-study-options")
+(server_get  "/api/game/life/options" "handle-game-life-options")
+(server_post "/api/game/plan/save" "handle-game-plan-save")
+(server_post "/api/game/action" "handle-game-action")
+(server_post "/api/game/parttime/assign" "handle-game-parttime-assign")
+(server_post "/api/game/work/assign" "handle-game-work-assign")
+(server_post "/api/game/study/assign" "handle-game-study-assign")
+(server_post "/api/game/study/execute" "handle-game-study-execute")
+(server_post "/api/game/life/action" "handle-game-life-action")
+(server_post "/api/game/tick" "handle-game-tick")
 (server_get  "/clone/:id/interview" "handle-clone-interview")
 (server_get  "/clone/:id"       "handle-clone-detail")
 (server_get  "/leaderboard"     "handle-leaderboard")
@@ -872,6 +2060,12 @@
       (do
         (village-tick DB)
         (try
+          (let [manual-events (game-auto-plans-tick)]
+            (if (> (length manual-events) 0)
+              (println (str "[tick] 🎮 manual_plan auto 적용 " (length manual-events) "건"))
+              nil))
+          (catch eg (println (str "[tick] ⚠️ manual_plan auto 오류: " eg))))
+        (try
           (let [tc-rows (db_query DB
                          "SELECT CAST(value AS INTEGER) as v FROM village_config WHERE key='tick_count'" [])
                 tc   (if (> (length tc-rows) 0) (* 1 (get (nth tc-rows 0) "v")) 0)
@@ -886,7 +2080,7 @@
           (let [msg-cnt (get (nth (db_query DB "SELECT COUNT(*) c FROM messages" []) 0) "c")
                 gini-r  (nth (db_query DB "WITH r AS (SELECT COUNT(m.id) recv FROM clones c LEFT JOIN messages m ON m.to_id=c.id GROUP BY c.id), o AS (SELECT recv, ROW_NUMBER() OVER (ORDER BY recv) rn FROM r) SELECT ROUND(2.0*SUM(rn*recv)/((SELECT COUNT(*) FROM o)*SUM(recv))-((SELECT COUNT(*) FROM o)+1.0)/(SELECT COUNT(*) FROM o),4) gini FROM o" []) 0)
                 snap    (json_stringify {"type" "tick" "ts" (now_iso) "msg_total" msg-cnt "gini" (get gini-r "gini")})]
-            (sse_broadcast snap))
+            nil)
           (catch e3 (println (str "[tick] ⚠️ SSE 오류: " e3)))))
       (catch e (println (str "[tick] ⚠️ 오류: " e)))
       (finally
@@ -1534,7 +2728,10 @@
 
 (server_rate_limit 500 60000)
 
-(println "[ai-village] 포트 39100 시작 — 기억+욕구 엔진 v2")
+(define SERVER_PORT (let [p (shell_env "PORT")]
+  (if (or (= p nil) (= p "")) 39100 (str-to-num p))))
+
+(println (str "[ai-village] 포트 " SERVER_PORT " 시작 — 기억+욕구 엔진 v2"))
 (println (str "[ai-village] DB=" DB))
 
 (defn handle-observe-gini [req]
@@ -1821,7 +3018,8 @@
 (defn handle-observe-stream [$conn-id]
   nil)
 
-(server_sse "/observe/stream" "handle-observe-stream")
+;; Local JS bootstrap does not expose server_sse; live.html falls back to polling.
+;; (server_sse "/observe/stream" "handle-observe-stream")
 
 ;; ── Discord 봇 방식 WebSocket 핸들러 ─────────────────────
 (defn handle-bot-ws-upgrade [req]
@@ -1837,4 +3035,4 @@
 (server_on_ws_message "handle-bot-ws-message")
 (server_on_ws_close   "handle-bot-ws-close")
 
-(server_start 39100)
+(server_start SERVER_PORT)
